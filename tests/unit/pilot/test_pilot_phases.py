@@ -97,7 +97,7 @@ def test_landing_flies(egame, kind):
 
 
 def _landing_step(alt, km_past_base, xt=0.0, spd=140, flags=0x02):
-    """One Landing.step on short final, northbound: km_past_base > 0 = that far past the base record (aim is 48 units short)."""
+    """One Landing.step on short final, northbound: km_past_base > 0 = that far past the base record (aim is 20 units short)."""
     from pilot_worlds import gamestate
     from f19.core.types import Action, FlightContext
     from f19.core.clock import ManualClock
@@ -118,10 +118,39 @@ def test_landing_goes_around_only_past_the_new_limit():
     # the 2026-10-30 Leck float: 22 ft at the base record (48 units past the aim) used to go around; now it keeps trying
     ld, cmd, _ = _landing_step(alt=22, km_past_base=0.0)
     assert ld.state == "final" and not any("go-around" in e for e in cmd.events)
-    ld, cmd, _ = _landing_step(alt=22, km_past_base=0.6)         # 80+ units past the aim (0.75 km + 0.6 km): around
-    assert ld.state == "go-around" and any("landing go-around: 1.35 km past the aim point at 22 ft" in e for e in cmd.events)
-    ld, cmd, _ = _landing_step(alt=15, km_past_base=0.6)         # but a plane that is nearly down (<= 20 ft) is left to land
+    ld, cmd, _ = _landing_step(alt=22, km_past_base=1.05)        # 80+ units past the aim (20 units + 1.05 km): around
+    assert ld.state == "go-around" and any("landing go-around: 1.36 km past the aim point at 22 ft" in e for e in cmd.events)
+    ld, cmd, _ = _landing_step(alt=15, km_past_base=1.05)         # but a plane that is nearly down (<= 20 ft) is left to land
     assert ld.state == "final"
+
+
+def test_landing_short_prediction_adds_power_then_goes_around_then_ejects():
+    """2026-10-31 crash: 18 ft/s (real) sink 1.7 km from the aim point, 55 ft under the line, touchdown 0.65 km short of the box."""
+    from pilot_worlds import gamestate
+    from f19.core.types import Action, FlightContext
+    from f19.core.clock import ManualClock
+    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "final"
+    def step(alt, km_before_base, t):
+        c.set(t); w = world(x=BASE[0], y=BASE[1] + km_before_base * K, alt=alt, spd=132, hdg=0.0, flags=0x02, throttle=30)
+        return ld.step(gamestate(w), FlightContext(c))
+    cmd = step(250, 3.5, 0.0)                                       # first reading: no sink estimate yet
+    cmd = step(205, 3.4, 2.5)                                        # 18 ft/s: ~7 ft/game-s -> 13 s x 68 m/s = 0.9 km << 2.4 km to the box
+    assert ld.short and cmd.vs_target >= 1.0 and cmd.no_thr_up is False and any("short" in e for e in cmd.events)
+    cmd = step(120, 3.3, 3.0)                                        # still sinking at 120 ft, still short: around
+    assert ld.state == "go-around" and Action.THROTTLE_MAX in cmd.actions and any("predicted touchdown" in e for e in cmd.events)
+    cmd = step(12, 3.2, 4.0)                                        # nearly down, outside the box, still sinking: eject
+    assert Action.EJECT in cmd.actions
+
+
+def test_landing_on_the_glide_line_is_not_short():
+    from pilot_worlds import gamestate
+    from f19.core.types import FlightContext
+    from f19.core.clock import ManualClock
+    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "final"
+    for i, (alt, km) in enumerate([(300, 5.2), (294, 5.1), (288, 5.0)]):     # 60 ft/km, ~10 ft/s (real) at 135 kt
+        c.set(i * 0.6); w = world(x=BASE[0], y=BASE[1] + (km + 0.56) * K * 0 + km * K, alt=alt, spd=135, hdg=0.0, flags=0x02, throttle=50)
+        ld.step(gamestate(w), FlightContext(c))
+    assert not ld.short and ld.state == "final"
 
 
 def _approach(ld, alt, km_before_base, spd, t, clock, flags=0x02):

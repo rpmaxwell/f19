@@ -26,8 +26,8 @@ from f19.pilot.loops import Loops, Modes, SpeedHold
 
 # digest of every tick's outputs per scenario (see the module docstring); recorded 2026-10-30 from the run that agreed with nav's old loop code
 GOLD = {
-'1792609731-auto-False': '7de852b4c08b420c',
-    '1792546698-auto-False': '7ca206e1e3e1568c',
+'1792609731-auto-False': '2ba3b6be649a99fd',
+    '1792546698-auto-False': 'ade52f29723f540e',
     '1792715432-auto-False': 'df05f8c8dc1b60e9',
     '1792609731-hdg-False': '80d56dc039c82587',
     '1792546698-hdg-False': '3d8e9589ef3ccc4d',
@@ -35,8 +35,8 @@ GOLD = {
     '1792609731-alt-False': '20ed85c65417bbc9',
     '1792546698-alt-False': '7ed560efdf0f0086',
     '1792715432-alt-False': '154c8edb2a2b9d2b',
-    '1792609731-auto-True': '15024a5699c8444d',
-    '1792546698-auto-True': '6073f97d0cc3acd9',
+    '1792609731-auto-True': '939284d1e58da980',
+    '1792546698-auto-True': 'f0e721aea9d76f7a',
     '1792715432-auto-True': '28ab7a67e89c94f4',
     '1792609731-hdg-True': '0b8843aac6bff886',
     '1792546698-hdg-True': '106238469e1006aa',
@@ -171,3 +171,22 @@ def test_loops_closed_loop_synthetic(egame, tmp_path):
         assert {"UP!", "SINK!", "up", "down", "UNSTICK", "BANK", "THR", "thr+", "thr-"} <= P.presses, P.presses
         assert any("flaps down" in e for e in P.events)
     _check("synthetic", P.digest)
+
+
+def test_pitch_step_taps_toward_the_pitch_for_the_wanted_sink():
+    """2026-11-01: pitch is a position control (+2.8 deg per 0.5 s nose-up tap, -1.2 deg per nose-down tap, then it stays)."""
+    from f19.pilot.loops import AltitudeHold
+    from f19.pilot.controls import NOSE_DOWN, NOSE_UP
+    class C:
+        def __init__(self): self.taps = []
+        def tap(self, k, h): self.taps.append((k, round(h, 2)))
+    class St:
+        def __init__(self, pitch, kt): self.att = type("A", (), {"pitch": pitch})(); self.speed_kt = kt
+    a, c = AltitudeHold(), C()
+    assert a.pitch_step(c, None, 10.0, St(3.0, 135), -10.0, -10.0, 1.0) == ""        # first read: trim = 3.0 + 10 / 3.51 = 5.85; target = pitch
+    assert not c.taps
+    assert a.pitch_step(c, None, 20.0, St(3.0, 135), -2.0, -10.0, 1.0)                # wants a gentler sink: nose up ~2 deg
+    assert c.taps[-1][0] == NOSE_UP and 0.2 <= c.taps[-1][1] <= 0.6
+    assert a.pitch_step(c, None, 20.2, St(3.0, 135), -2.0, -10.0, 1.0) == ""          # taps are spaced
+    assert a.pitch_step(c, None, 30.0, St(6.0, 135), -10.0, -10.0, 1.0)               # ... and nose down when the pitch is too high
+    assert c.taps[-1][0] == NOSE_DOWN

@@ -134,3 +134,55 @@ not ejecting is worse than a risky eject: 25 s without level, altitude under 40 
   pitch ~17 deg/s per s held (baseline now 25 / 15). The first version levelled roll first and let the nose drop 510 ft; the vertical-speed term
   (nose-up target 0.15 deg per ft/s of sink + a creeping bias, no arming while sinking > 15 ft/s, eject at once under 2 s from the ground) and tapping both
   axes in one pass came after. The roll swung +-10 deg while converging (taps too long for the gain); re-test pending. **The Shift+F10 itself is still untried.**
+
+## Landing crash 2026-10-31 and the wrong assumptions behind it (CE, Veteran, Rhein-Main, nav 1793447313 / memlog 1793447328)
+
+How established: nav CSV + memlog states of the last 75 s, `pilot/phases/landing.py` and `pilot/loops.py` read against the box rule above, the new
+logic replayed open-loop over the recorded states. **Not flown yet.**
+- **What happened:** no go-around. A continuous glide that ended 0.9 km short of the aim point: touchdown at y 21078 = 106 units short of the base record, i.e.
+  42 units (0.65 km) short of the runway box (starts 64 units short). Outside the box above 50 kt = crash code 1. 280 ft at 4.4 km, 53 ft at 1.8 km (line: 108 ft),
+  sink 12-18 ft/s (real) against ~10 on the line. The planner's route and the lateral track were fine (xtrack -0.02 km).
+- **Wrong assumption 1 - the aim point was safe.** Aim 48 units short left 16 units (250 m) to the box edge. The 10-30 tuning only ever saw floats that landed
+  LONG (+26 to +40 units), so every change pushed the plane shorter, and nothing watched the short side. Now AIM_UNITS 36, and the touchdown is predicted
+  against the box start.
+- **Wrong assumption 2 - vs is in game seconds.** The loops measure vertical speed per REAL second (the game runs 2.46x faster, `GAME_PER_WALL`); the glide
+  target `-alt / t_aim` used game seconds, so the commanded sink was 2.46x too gentle (the earlier floats), while the glide line itself is ~10 ft/s real at
+  135 kt (60 ft/km x 0.069 km/s x 2.46). Both now converted.
+- **Wrong assumption 3 - `alt_cap` keeps it on the glide line.** It is only a ceiling for the hold target; the sink limit (12-18 ft/s) is far above the line's rate,
+  and landing passes `floor=0`, which also switches off the loop's UP! / SINK! guards. Under the line, nothing but slow 0.5 s pitch taps (every 1.2 s;
+  pitch rose ~0.4 deg/s) worked against the sink. Replaced by a tracker (feed-forward of the line's sink + 0.25 x error, clamped 6 up / -vs_max down).
+- **Speed hold and sink are coupled:** the hold swung 125-149 kt (power 30-50 %); slower = higher AoA = more sink at the same pitch (AoA 7-8 deg with flaps
+  at 130 kt). The sink began where the hold cut power after overshooting to 149 kt.
+- **New safety net (`Landing.short`):** predicted touchdown = alt / (sink / 2.46) x ground speed; "short" when it falls < 0.15 km past the box start
+  (latched, unlatches 0.5 km clear) below 300 ft -> level/slight climb, +15 kt, power may be added; short below 150 ft -> go-around (max power, 500 ft);
+  in the go-around, <= 14 ft, sinking > 3 ft/s and not in the box -> `Action.EJECT` (the Runner levels the plane first, `pilot/eject.py`).
+  Replayed over the crash flight it flags short at 162 ft (14.6 s before impact), goes around at 137 ft, would eject at 10 ft if still sinking.
+- **Untested:** all of the above in the air. Unknown: whether a go-around from 140 ft at 18 ft/s sink and idle power recovers (the pitch authority per tap
+  is the weak point), what the pilot does after the go-around's hand-back (the director re-plans a landing), and the true AoA / pitch needed for the
+  glide. First flight: watch `landing:` event lines; the speed hold's 125-149 kt swing is a known loose end.
+
+## Landing flights 2026-11-01: the speed hold was the cause of the sink swings (CE, Veteran, Leck, 26 km start, nav 1793555693 / 1793556164 / 1793557484)
+
+How established: three live landings from one save state (plane 26 km out, 690 ft, 279 kt, `fly --auto --land-now --memlog`), nav CSVs compared, the Landing step replayed over the CSV.
+- **Cause of "sinks too soon / too late":** `SpeedHold` (10 kt band, 10 % throttle steps every 3 s, thrust lag ~5 s) overshot every time: 110-150 kt swings,
+  throttle 30 <-> 50 %, period ~12 s. Low speed = high AoA = more sink at the same pitch, so sink swung in step (-2 .. -18 ft/s real) and the glide line was never held.
+- **Fix:** in the landing phase `SpeedHold.lead_s = 5`: act on speed + 5 x trend with a 6 kt band (no trend gates). Result: 136 kt +-2 at 40 % from 4 km out
+  to 3 km, first time ever steady. (Speed later drifted to ~118 kt at 50 ft because `no_thr_up` blocks power below 150 ft above 112 kt; stall with flaps is ~90 kt.)
+- **Run 1 (unflown 10-31 code, no lead):** same swings, went around at 100 ft (short check on a noisy 1.5 s sink).  **Run 2 (lead + 4 s sink for the prediction):**
+  held 136 kt but sank ~25 ft under the line by 90 ft; with the aim only 28 units... 0.44 km past the box start that put the predicted touchdown at the box edge -> go-around at 74 ft.
+- **Run 3 (AIM_UNITS 36 -> 20 = 0.7 km past the box start):** landed, stopped inside the box, no go-around. Sink at 35 ft was ~7 ft/s real.
+- **Untested:** repeatability (one clean landing), Elite, other runways/wind, entries from other speeds/altitudes (this save is 690 ft / 279 kt at 26 km). Pitch is still
+  bang-bang taps, vs swings -2..-12 ft/s around the mean.
+
+### Update 2026-11-01 (later): pitch is a position control; landing flies pitch directly (nav 1793558095 crash, 1793559132 landing)
+- **Run 4 (lead speed hold, aim 20 units):** crashed 0.1 km short of the box (y 8966): sink jumped -9 -> -18 ft/s between 114 and 80 ft while pitch moved only 3.1 -> 1.2 deg.
+  The vs-error taps (1.5 s averaged vs) lag the pitch they cause and overshoot.
+- **Pitch calibration (live, level flight 256 kt, flaps up, keys read at ~2 Hz, `scratchpad/tap.py` style):** a 0.5 s nose-up tap steps pitch **+2.8 deg**, a 0.5 s
+  nose-down tap **-1.2..-1.4 deg**, within the first 0.5 s, and the pitch then STAYS (no coast, no decay). vs follows pitch at ~6.7 ft/s (real) per deg at 256 kt
+  (`VS_PER_DEG_KT` 0.026 x kt assumed linear in speed: **only measured at 256 kt**). vs = 0 at pitch 1.95 there (the 3.375 kt sin(pitch - AoA) formula would give more
+  sink per degree than seen; unresolved).
+- **Fix:** `AltitudeHold.pitch_step` (Command.pitch_ctl, set by Landing in `final`): pitch target = learned trim + wanted vs / (0.026 x kt); trim = low-pass of
+  pitch - vs/gain while no tap in the last 1.8 s; one tap sized to the pitch error (5.6 / 2.4 deg per s held), 0.7 s apart, 0.35 deg deadband.
+- **Run 5:** touchdown ~y 8934 (box 8832-8960, 26 units past its start), stopped in the box, sink -5..-10 ft/s all the way down, no go-around, speed 126-140 kt.
+- **Run 6 (same start, final design): clean again** (touchdown ~y 8942, stopped 8933, sink -2..-12 ft/s, 122 kt at 30 ft).
+- **Untested:** more repeats (2 of 2 clean with the final design), other start states, Elite, a crosswind, other fields.

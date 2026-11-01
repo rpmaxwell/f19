@@ -59,7 +59,7 @@ class SpeedHold:
     the speed below GUARD_KT, then straight down to RECOVER_THR at RECOVER_KT and back to the kept target; with
     engine damage (full power doesn't raise the reading) the guard stops pressing (capped). See phases.Throttle for
     the flights behind each number."""
-    GAP, BAND = 3.0, 10.0
+    GAP, BAND, LEAD_BAND = 3.0, 10.0, 6.0
     GUARD_THR, GUARD_KT, GUARD_RETRY = 30, 138, 2.0
     RECOVER_KT, RECOVER_THR = 155, 60
 
@@ -67,6 +67,7 @@ class SpeedHold:
         self.target, self.next_ok, self.hist = None, 0.0, []
         self.guarding, self.saved, self.guard_next = False, None, 0.0
         self.capped, self.pressed_at = None, None
+        self.lead_s = 0.0                 # > 0 (landing): act on the speed expected in lead_s s (speed + lead_s x trend), no trend gates
 
     def max(self, controls): controls.scan(EQUALS, True, TAP); self.target = None
 
@@ -99,6 +100,16 @@ class SpeedHold:
         self.hist.append((now, spd)); self.hist = [h for h in self.hist if h[0] >= now - 3.0]
         if self.guarding or self.target is None or now < self.next_ok or len(self.hist) < 3: return ""
         trend = (self.hist[-1][1] - self.hist[0][1]) / max(0.5, self.hist[-1][0] - self.hist[0][0]) / ts
+        if self.lead_s:
+            # 2026-11-01: the thrust lags ~5 s, so the plain band/trend rule overshot every time (110-150 kt swings on final, power 30 <-> 50 %,
+            # with the sink swinging in step). Act on where the speed is heading instead.
+            err = self.target - (spd + self.lead_s * trend)
+            if err > self.LEAD_BAND:
+                if not allow_up: return ""
+                controls.scan(EQUALS, False, TAP); evt = "thr+"
+            elif err < -self.LEAD_BAND: controls.scan(MINUS, False, TAP); evt = "thr-"
+            else: return ""
+            self.next_ok = now + self.GAP / ts; return evt
         err = self.target - spd
         if err > self.BAND and trend < 1.0:
             if not allow_up: return ""
@@ -184,6 +195,31 @@ class AltitudeHold:
     def __init__(self, alt_file=None):
         self.alt_file = None if alt_file is None else Path(alt_file)
         self.hist, self.last_press = [], 0.0
+        self.trim, self.last_tap = None, 0.0          # pitch_step: pitch (deg) that gives vs = 0 at this speed, learned; last tap time
+
+    # Pitch is a POSITION control (2026-11-01, level flight at 256 kt, taps read at 10 Hz): a nose-up tap of 0.5 s steps the pitch +2.8 deg and
+    # a nose-down tap of 0.5 s -1.2 deg, immediately, and it then stays put; vs follows pitch at ~VS_PER_DEG_KT x kt ft/s (real) per deg.
+    # The vs-error taps above lag ~1.5 s behind the pitch they cause and overshot (the landing sinks of -3 .. -18 ft/s at 3 deg of pitch swing).
+    UP_DEG_PER_S, DOWN_DEG_PER_S, VS_PER_DEG_KT = 5.6, 2.4, 0.026
+    P_DEAD, P_GAP, TRIM_TAU = 0.35, 0.7, 4.0
+    P_MIN_HOLD, P_MAX_HOLD = 0.12, 0.6
+
+    def pitch_step(self, controls, clock, now, state, tvs, vs, ts):
+        """Fly vertical speed tvs (ft/s real) through the pitch: target = learned trim + tvs / (VS_PER_DEG_KT x kt), one tap sized to the
+        pitch error. The trim (pitch at vs 0) is the low-pass of pitch - vs / gain, updated only while the pitch has been still."""
+        pitch, kt = state.att.pitch, max(60.0, state.speed_kt)
+        gain = self.VS_PER_DEG_KT * kt
+        if vs is not None and now - self.last_tap > 1.8 / ts:
+            est = pitch - vs / gain
+            a = min(1.0, 0.25 / ts / self.TRIM_TAU * 4) if self.trim is not None else 1.0
+            self.trim = est if self.trim is None else self.trim + a * (est - self.trim)
+        if self.trim is None: return ""
+        err = (self.trim + tvs / gain) - pitch
+        if abs(err) <= self.P_DEAD or now - self.last_tap < self.P_GAP / ts: return ""
+        if err > 0: controls.tap(NOSE_UP, max(self.P_MIN_HOLD, min(self.P_MAX_HOLD, err / self.UP_DEG_PER_S)))
+        else: controls.tap(NOSE_DOWN, max(self.P_MIN_HOLD, min(self.P_MAX_HOLD, -err / self.DOWN_DEG_PER_S)))
+        self.last_tap = now
+        return f"pitch {err:+.1f}"
 
     def read_alt_file(self, base):
         """nav: a number (ft) written to logs/nav/ALT changes the hold mid-flight (only while a hold is on)."""
@@ -218,6 +254,10 @@ class AltitudeHold:
         if cmd.vs_target is not None: tvs = cmd.vs_target
         dband = cmd.deadband if cmd.deadband is not None else self.DEADBAND
         gap = self.MIN_GAP * max(1.0, spd / 200.0)
+        if cmd.pitch_ctl and cmd.vs_target is not None and airborne and sens_ok:
+            press = self.pitch_step(controls, clock, now, state, tvs, vs, ts)
+            if press: self.last_press = clock.now()
+            return press, vs
         slow = phase in ("route", "attack", "strafe") and spd < self.STALL_KT and alt > self.SLOW_HOLD_ALT and (vs is None or vs > -5)
         if airborne and sens_ok and vs is not None and slow:
             press = "slow: no pull"
@@ -324,6 +364,7 @@ class Loops:
             g = self.speed.guard(controls, state, now, ts)
             if g: rep.press = (rep.press + " " + g).strip(); rep.events.append(g)
         # no throttle presses while an attack holds the nose (a press blocks ~0.6 s: the pop overshot to +23.5)
+        self.speed.lead_s = 5.0 if phase == "landing" else 0.0
         if m.auto and airborne and phase not in ("landed", "handover") and cmd.alt_hold is not False:
             thr_evt = self.speed.step(controls, state, now, ts, allow_up=not cmd.no_thr_up)
             rep.press = (rep.press + " " + thr_evt).strip()

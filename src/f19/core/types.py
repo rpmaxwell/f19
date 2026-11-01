@@ -511,6 +511,7 @@ class Command:
     floor: float | None = None           # altitude floor guard, ft
     alt_hold: bool | None = None         # False: no pitch keys
     no_thr_up: bool | None = None
+    pitch_ctl: bool | None = None        # with vs_target: fly it by PITCH (AltitudeHold.pitch_step), not by the lagged vertical-speed taps
     speed_kt: float | None = None
     throttle_max: bool | None = None
     cm: int | str | None = None          # countermeasure to drop: missile_game FLARE 1 / CHAFF 2 / DECOY 3
