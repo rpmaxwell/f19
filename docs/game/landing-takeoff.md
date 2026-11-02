@@ -198,3 +198,23 @@ How established: nav CSV + memlog pitch/throttle (ReplayReader) over the last 4 
   the wanted sink may grow by at most `SINK_SLEW` 1.5 ft/s per real s (less sink is immediate); `Arbiter` forwards the landing's own event lines (`landing: ... short`, `landing go-around: <why>`, `EJECT`), which it dropped before.
 - **Untested in the air:** the 3.5 deg / 40 % / 1.5 ft/s-per-s numbers come from this one flight and two earlier ones. Open: whether a 3.5 deg floor is enough sink on steep entries and in the flare (idle at 30 ft is unchanged), whether 40 % at 160 kt holds the speed down, Elite.
 - **After the go-around the plane is handed back with nothing flying it** (`phase handover`, throttle stuck at max): it climbed to 8,494 ft at 553 kt, ran dry in ~150 s and crashed. Not fixed here (landing first); see the review of this flight.
+
+## Dead-stick eject, flown 2026-11-02 (CE, Cottbus mission save at 26 km, 1790 lb, 2 Extra Fuel; Veteran not recorded)
+
+Why: after the Lukow flight (2026-11-01) the plane, with the autopilot handed back and the tanks dry, climbed hands-off and crashed. Nothing
+ejected it. `Runner._dead_stick` (`pilot/runner.py`) now adds `Action.EJECT` to the tick when the plane is above 150 ft, the tanks read 0 lb
+(the game writes fuel 0 when empty, `fuel.md`) for `DRY_S` = 3 s, `FuelTransfer` is not busy and no Extra Fuel tank is left to try. It goes
+through the normal path: `--no-eject` suppresses it, `LevelOut` levels the plane first, and the run exits `dead stick: out of fuel - ejected`
+(`fly --exit-on-done` status 10). It does not depend on the phase or the director.
+
+Established by a live flight: a throwaway route (7 laps of a 31 km square at 700 ft, no landing point, `--auto --hdg --alt 700`). Fuel went
+498 -> 2391 lb (t 622) and 497 -> 2391 lb (t 1518) by Extra Fuel transfer, then 3 -> 0 lb at t 2646 with the speed falling 182 -> 143 kt at
+40-50% throttle. `LevelOut` pressed Shift+F10 on `pitch +4.0 roll -0.1, S 148` (level; S = 5.69 x (|pitch| + |roll|) + kt, so about 125 kt;
+T >= 500, so the death roll could not fail). The user saw the ejection succeed in the game window; the emulator then paused. That makes
+the Shift+F10 scancode path and the level-then-eject sequence confirmed live for the first time.
+
+Not covered: the guard has not run at night, low (the level-out needs height only for the sink; it ignores altitude), on a dead engine
+from damage with fuel left (only fuel 0 is detected), or above 150 ft with a tank that fails to transfer (it waits for `FuelTransfer` to give
+up, then the 3 s). Difficulty effects on the ejection are unchecked. Known gap: the `EJECT` / `dead stick` event lines reached the console
+only; the exit tick returns before a telemetry frame is published, so the CSV and `events.txt` end at the tick before (director ejects
+too). Open: the post-go-around hand-back is still not flown by anything - a plane handed back with fuel left still flies on hands-off.

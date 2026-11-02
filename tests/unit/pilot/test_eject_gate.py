@@ -77,3 +77,32 @@ def test_gate_leaves_other_actions_and_commands_alone():
                      behavior="fly_leg")
     before = dataclasses.replace(plain.command)
     assert r._gate_eject(plain).command == before and plain.events == []
+
+
+# --- dead stick: out of fuel in the air (2026-11-02)
+
+def _dry_runner(argv, fuel, alt=1000):
+    from f19.core.types import Systems
+    r, emu = _runner(argv, order_at=10 ** 6)
+    r.reader.fn = lambda n: dataclasses.replace(_state(alt=alt, hdg=0.0), systems=Systems(flags=0x01, throttle=60, fuel_lb=fuel))
+    return r, emu
+
+
+def test_dead_stick_ejects_after_the_tanks_stay_empty():
+    r, emu = _dry_runner([], fuel=0)
+    results = []
+    for _ in range(40):
+        results.append(r.tick())
+        if results[-1].exit: break
+    assert results[-1].exit == "dead stick: out of fuel - ejected"
+    assert emu.take().count(SCAN_EJECT) == 1
+    assert any("EJECT: out of fuel" in e.text for res in results for e in res.events)
+    assert len(results) > 3                                                  # not on the first empty read: DRY_S first
+
+
+def test_dead_stick_not_with_fuel_on_the_ground_or_suppressed():
+    for argv, fuel, alt in (([], 400, 1000), ([], 0, 20)):
+        r, emu = _dry_runner(argv, fuel, alt)
+        assert all(r.tick().exit is None for _ in range(40)) and SCAN_EJECT not in emu.take()
+    r, emu = _dry_runner(["--no-eject"], 0)
+    assert all(r.tick().exit is None for _ in range(40)) and SCAN_EJECT not in emu.take()

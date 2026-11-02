@@ -34,10 +34,11 @@ import numpy as np
 
 from f19.core.geometry import dist, wrap_deg as wrap
 from f19.core.clock import FrameClock
-from f19.core.types import Action, Frame
+from f19.core.types import Action, Command, Frame
 from f19.core.units import GAME_PER_WALL, K
 from f19.memory import reader as R
 from f19.pilot.eject import LevelOut
+from f19.pilot.phases._common import EXTRA_FUEL
 from f19.rules import radar as rg
 from f19.rules.missiles import parse_missile_world
 from f19.rules.terrain import terrain_ahead_probe  # noqa: F401  (re-exported: the cli imports it from here)
@@ -180,6 +181,7 @@ class Runner:
         self.event_list_s = event_list_s
         self.allow_eject = allow_eject
         self.dead = 0.0
+        self.dry_since = None                        # when the tanks first read 0 in the air (dead-stick eject)
         self.game_clock, self._gc_log, self._gc_t0 = FrameClock(), 0.0, None   # measures only; nothing flies on it (core.clock.FrameClock)
         self.phase_log = []
         self._ev_seen, self._ev_next = None, 0.0
@@ -311,7 +313,7 @@ class Runner:
             ctx.route = route; ctx.leg = 1
         hdg_on = m.hdg
         dec = self.arb.step(state, ctx)
-        dec = self._gate_eject(self._direct(state, dec, ctx))
+        dec = self._gate_eject(self._dead_stick(state, self._direct(state, dec, ctx), now))
         dec = self._level_then_eject(dec)
         for e in dec.events: self._event(now, e, events)
         self.controls.apply(dec.command, state, ctx, now)
@@ -347,6 +349,27 @@ class Runner:
         if order.command is not None:
             dec.command = dec.command.merged(order.command); dec.behavior = "director"
         if order.exit: dec.exit = order.exit
+        return dec
+
+    DRY_S = 3.0                                        # tanks at 0 this long, in the air, with no Extra Fuel to transfer -> eject
+
+    def _dead_stick(self, state, dec, now):
+        """Out of fuel in the air: the engine is dead (the game writes fuel 0 when empty, fuel.md) and nothing flies the plane
+        after the autopilot hands back, so it would stall and crash (Lukow 2026-11-01). After DRY_S of 0 lb with no transfer under
+        way or possible, add EJECT to the tick: _level_then_eject levels the plane first, then the exit text ends the run
+        (--no-eject suppresses it like any other eject). Independent of the phase and of the director."""
+        fuel = state.systems.fuel_lb
+        f = self.arb.fuel
+        if fuel is None or fuel > 0 or state.alt_ft <= 150 or (f is not None and f.busy):
+            self.dry_since = None; return dec
+        if f is not None and any(w == EXTRA_FUEL and n == 1 and i not in f.failed
+                                 for i, (w, n) in enumerate(state.systems.loadout)):
+            self.dry_since = None; return dec          # a tank is left: FuelTransfer is still to try it
+        if self.dry_since is None: self.dry_since = now
+        if now - self.dry_since < self.DRY_S: return dec
+        dec.command = dec.command.merged(Command(actions=(Action.EJECT,), banner="  OUT OF FUEL: dead stick - ejecting", done=True))
+        dec.exit = "dead stick: out of fuel - ejected"
+        dec.events.append("EJECT: out of fuel (tanks at 0 lb, no Extra Fuel left)")
         return dec
 
     def _gate_eject(self, dec):
