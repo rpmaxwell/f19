@@ -95,10 +95,14 @@ class SpeedHold:
         if self.capped is not None and thr > self.capped: self.capped = None
         return ""
 
-    def step(self, controls, state, now, ts, allow_up=True):
-        spd = state.speed_kt
+    def step(self, controls, state, now, ts, allow_up=True, thr_floor=None):
+        """thr_floor (landing): never lower the throttle below it, and raise it to it whatever the speed. 2026-11-01 (Leck, 18:39): on short final
+        the hold cut 40 -> 30 % as the nose-down pitch let the speed rise, which sank the plane (-1 -> -21 ft/s in 3 s) just when it needed power."""
+        spd, thr = state.speed_kt, state.systems.throttle
         self.hist.append((now, spd)); self.hist = [h for h in self.hist if h[0] >= now - 3.0]
         if self.guarding or self.target is None or now < self.next_ok or len(self.hist) < 3: return ""
+        if thr_floor is not None and thr is not None and thr < thr_floor:
+            controls.scan(EQUALS, False, TAP); self.next_ok = now + self.GAP / ts; return "thr+ (floor)"
         trend = (self.hist[-1][1] - self.hist[0][1]) / max(0.5, self.hist[-1][0] - self.hist[0][0]) / ts
         if self.lead_s:
             # 2026-11-01: the thrust lags ~5 s, so the plain band/trend rule overshot every time (110-150 kt swings on final, power 30 <-> 50 %,
@@ -107,14 +111,18 @@ class SpeedHold:
             if err > self.LEAD_BAND:
                 if not allow_up: return ""
                 controls.scan(EQUALS, False, TAP); evt = "thr+"
-            elif err < -self.LEAD_BAND: controls.scan(MINUS, False, TAP); evt = "thr-"
+            elif err < -self.LEAD_BAND:
+                if thr_floor is not None and thr is not None and thr <= thr_floor: return ""
+                controls.scan(MINUS, False, TAP); evt = "thr-"
             else: return ""
             self.next_ok = now + self.GAP / ts; return evt
         err = self.target - spd
         if err > self.BAND and trend < 1.0:
             if not allow_up: return ""
             controls.scan(EQUALS, False, TAP); evt = "thr+"
-        elif err < -self.BAND and trend > -1.0: controls.scan(MINUS, False, TAP); evt = "thr-"
+        elif err < -self.BAND and trend > -1.0:
+            if thr_floor is not None and thr is not None and thr <= thr_floor: return ""
+            controls.scan(MINUS, False, TAP); evt = "thr-"
         else: return ""
         self.next_ok = now + self.GAP / ts; return evt
 
@@ -204,7 +212,7 @@ class AltitudeHold:
     P_DEAD, P_GAP, TRIM_TAU = 0.35, 0.7, 4.0
     P_MIN_HOLD, P_MAX_HOLD = 0.12, 0.6
 
-    def pitch_step(self, controls, clock, now, state, tvs, vs, ts):
+    def pitch_step(self, controls, clock, now, state, tvs, vs, ts, floor=None):
         """Fly vertical speed tvs (ft/s real) through the pitch: target = learned trim + tvs / (VS_PER_DEG_KT x kt), one tap sized to the
         pitch error. The trim (pitch at vs 0) is the low-pass of pitch - vs / gain, updated only while the pitch has been still."""
         pitch, kt = state.att.pitch, max(60.0, state.speed_kt)
@@ -214,7 +222,11 @@ class AltitudeHold:
             a = min(1.0, 0.25 / ts / self.TRIM_TAU * 4) if self.trim is not None else 1.0
             self.trim = est if self.trim is None else self.trim + a * (est - self.trim)
         if self.trim is None: return ""
-        err = (self.trim + tvs / gain) - pitch
+        target = self.trim + tvs / gain
+        # floor: below ~3 deg at 130-140 kt with flaps the plane sank 17-21 ft/s (2026-11-01 Leck 2.1 deg; the 10-31 crash 1.2 deg), the
+        # clean landings flew 3.8-5.5 deg at 5-9 ft/s. The vs-per-degree gain is not linear in speed, so the model undershoots the sink.
+        if floor is not None: target = max(target, floor)
+        err = target - pitch
         if abs(err) <= self.P_DEAD or now - self.last_tap < self.P_GAP / ts: return ""
         if err > 0: controls.tap(NOSE_UP, max(self.P_MIN_HOLD, min(self.P_MAX_HOLD, err / self.UP_DEG_PER_S)))
         else: controls.tap(NOSE_DOWN, max(self.P_MIN_HOLD, min(self.P_MAX_HOLD, -err / self.DOWN_DEG_PER_S)))
@@ -255,7 +267,7 @@ class AltitudeHold:
         dband = cmd.deadband if cmd.deadband is not None else self.DEADBAND
         gap = self.MIN_GAP * max(1.0, spd / 200.0)
         if cmd.pitch_ctl and cmd.vs_target is not None and airborne and sens_ok:
-            press = self.pitch_step(controls, clock, now, state, tvs, vs, ts)
+            press = self.pitch_step(controls, clock, now, state, tvs, vs, ts, cmd.pitch_floor)
             if press: self.last_press = clock.now()
             return press, vs
         slow = phase in ("route", "attack", "strafe") and spd < self.STALL_KT and alt > self.SLOW_HOLD_ALT and (vs is None or vs > -5)
@@ -366,6 +378,6 @@ class Loops:
         # no throttle presses while an attack holds the nose (a press blocks ~0.6 s: the pop overshot to +23.5)
         self.speed.lead_s = 5.0 if phase == "landing" else 0.0
         if m.auto and airborne and phase not in ("landed", "handover") and cmd.alt_hold is not False:
-            thr_evt = self.speed.step(controls, state, now, ts, allow_up=not cmd.no_thr_up)
+            thr_evt = self.speed.step(controls, state, now, ts, allow_up=not cmd.no_thr_up, thr_floor=cmd.thr_floor)
             rep.press = (rep.press + " " + thr_evt).strip()
         return rep

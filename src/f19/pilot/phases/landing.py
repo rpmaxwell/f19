@@ -67,6 +67,17 @@ class Landing:
     SHORT_VS = 1.0                             # ft/s (real) wanted while predicted short (level to a slight climb)
     # Lead on the drift: steer on where the plane will be LEAD_S game s from now (xt + LEAD_S x drift rate).
     LEAD_S = 15.0
+    # 2026-11-01 18:39 (Leck, nav 1793576324): 3.4 km from the aim point the plane was on the line at 187 ft and level (40 % power, 140 kt, pitch 5.6). The
+    # pitch loop then asked for ~3 deg (-10 ft/s) and the pitch went to 2.1 as the speed hold cut 40 -> 30 % (the speed rose with the nose down):
+    # the sink went -1 -> -17 -> -21 ft/s in 3 s, the plane was 37 ft under the line at 95 ft, predicted short and went around (correct). The
+    # 10-31 crash had the same shape (pitch 1.2 deg, -18 ft/s). The clean landing (nav 1793571829) never went under 3.8 deg and sank 5-9 ft/s.
+    # So below FLOOR_ALT: the pitch is never commanded under PITCH_FLOOR and the power never under THR_FLOOR (40 % holds 140 kt level).
+    # (the power floor only while not fast: a fast entry still has to bleed speed)
+    PITCH_FLOOR, THR_FLOOR, FLOOR_ALT, THR_FLOOR_MAX_KT = 3.5, 40, 300, 160
+    # The same flight, the cause of the dive: `short` is a latch and it flips the wanted sink between +1 (level off) and -10 ft/s. It latched at 288 ft
+    # (5149 s), unlatched ~5163 s and the target stepped 11 ft/s = ~3 deg nose-down in 3 taps; the sink overshot to -21, `short` latched again
+    # at 98 ft and the go-around followed. So the wanted sink may grow (more sink) by at most SINK_SLEW ft/s per real s; less sink is immediate.
+    SINK_SLEW = 1.5
 
     def __init__(self, base, approach_fix):
         self.base, self.state = base, "approach"
@@ -76,6 +87,7 @@ class Landing:
         self.idled, self.bleeding, self.hist = False, False, []
         self.short, self.hist_vs, self.hist4 = False, None, []
         self.done = False
+        self.vs_cmd, self.vs_cmd_t = None, None
 
     def wants_control(self, state, ctx): return not self.done
 
@@ -133,6 +145,14 @@ class Landing:
                 out["vs_target"] = max(out.get("vs_target", -99.0), self.SHORT_VS); out["no_thr_up"] = False
                 out["deadband"] = self.GLIDE_DEADBAND; out["vs_max"] = 6.0
                 thr.set(self.FINAL_KT + self.SHORT_THR_KT)
+            if self.state == "final" and 0 < alt < self.FLOOR_ALT and not self.idled:
+                out["pitch_floor"] = self.PITCH_FLOOR
+                if spd < self.THR_FLOOR_MAX_KT: out["thr_floor"] = self.THR_FLOOR
+            if "vs_target" in out:
+                want_vs = out["vs_target"]
+                if self.vs_cmd is not None and want_vs < self.vs_cmd:
+                    want_vs = max(want_vs, self.vs_cmd - self.SINK_SLEW * max(0.0, now - self.vs_cmd_t))
+                self.vs_cmd, self.vs_cmd_t, out["vs_target"] = want_vs, now, want_vs
             if alt < 60 and abs(state.att.roll) > 8 and abs(xt) <= 5: out["want"] = hdg   # aligned: wings level first
             sinking = self.IDLE_SINK_MAX is not None and vs is not None and vs < -self.IDLE_SINK_MAX
             if 0 < alt < (self.LOW_IDLE_ALT if sinking else self.IDLE_ALT) and not self.idled and not self.short:
@@ -157,6 +177,7 @@ class Landing:
             elif self.GA_EJECT and 0 < alt <= self.EJECT_ALT and self.hist_vs is not None and self.hist_vs < -self.EJECT_SINK and not f.rwy_box:
                 acts.append(Action.EJECT); events.append(f"landing: going down at {alt:.0f} ft, {self.hist_vs:.1f} ft/s outside the box - EJECT (level first)")
         if out.get("done"): self.done = True
+        if self.state == "go-around": out.pop("pitch_floor", None); out.pop("thr_floor", None)
         out["banner"] = (f"  AUTO LANDING: {self.state}   aim {to_aim:5.2f} km   centreline {xt:+.0f} units (box +-5)"
                          f"   roll {state.att.roll:+.0f}   gear {'up' if f.flags & GEAR_UP else 'down'}"
                          f"   flaps {'down' if f.flags & FLAPS else 'up'}   box {f.rwy_box}")

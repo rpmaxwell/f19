@@ -76,8 +76,8 @@ def test_systems_flags():
 
 # every key the old override dicts used (nav's main loop, phases.py, missile_watch.py), taken from their sources on 2026-10-30
 OVERRIDE_KEYS = {"abort_attack", "alt", "alt_cap", "alt_hold", "alt_min", "bank_max", "banner", "cm", "deadband", "done", "escape",
-                 "fighter", "floor", "jam_off", "jam_on", "missile", "no_thr_up", "rate_cap", "roll_hold", "speed_kt", "survival",
-                 "throttle_max", "vs_max", "vs_target", "want"}
+                 "fighter", "floor", "jam_off", "jam_on", "missile", "no_thr_up", "pitch_floor", "rate_cap", "roll_hold", "speed_kt", "survival",
+                 "thr_floor", "throttle_max", "vs_max", "vs_target", "want"}
 
 
 def test_command_covers_nav_overrides():

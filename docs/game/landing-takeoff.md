@@ -186,3 +186,15 @@ How established: three live landings from one save state (plane 26 km out, 690 f
 - **Run 5:** touchdown ~y 8934 (box 8832-8960, 26 units past its start), stopped in the box, sink -5..-10 ft/s all the way down, no go-around, speed 126-140 kt.
 - **Run 6 (same start, final design): clean again** (touchdown ~y 8942, stopped 8933, sink -2..-12 ft/s, 122 kt at 30 ft).
 - **Untested:** more repeats (2 of 2 clean with the final design), other start states, Elite, a crosswind, other fields.
+
+## Landing go-around 2026-11-01 18:39 (CE, Veteran, Leck; nav 1793576324, memlog 1793576342): the `short` latch dived the plane (fix written, NOT flown)
+
+How established: nav CSV + memlog pitch/throttle (ReplayReader) over the last 4 km, and `fly --replay --dry-run` of the new code over the memlog (now prints the landing reason lines).
+- **Lateral was fine:** within +-3 units of the centreline from ~12 km out (box +-5, go-around gate 8). The go-around was the *predicted-short* rule (98 ft, 149 kt, sink 21.6 ft/s, predicted touchdown 0.86 km ahead, box start 1.49 km).
+- **The cause was a limit cycle, not the glide line:** `short` latched at 288 ft (sink 13.1 against 10.6 on the line; the line itself is only ~0.2 km inside the latch limit), flipped the wanted sink to +1 ft/s (level-off, 4 s level at 280 ft, 3 s level at 187 ft),
+  then unlatched and the wanted sink stepped +1 -> -10 ft/s: three nose-down taps, pitch 5.6 -> 2.1 deg, the speed rose to 149 kt so the speed hold cut 40 -> 30 % power: sink -1 -> -17 -> -21 ft/s in 3 s, 37 ft under the line, `short` again, go-around (which recovered from 76 ft).
+- **Pitch vs sink (flaps down, 130-140 kt, 40 % power):** level at ~5.6 deg; 4.3-5.1 deg = -7..-11 ft/s; 3.8-5.5 deg in the clean landing (nav 1793571829) = -5..-9; **2.1 deg = -17..-21; the 10-31 crash 1.2 deg = -18**. Sink per degree at this speed is ~5, not the 3.6 the linear `VS_PER_DEG_KT x kt` model gives.
+- **Changes (behaviour fixes):** below 300 ft on final the pitch is never commanded under `PITCH_FLOOR` 3.5 deg and (under 160 kt) the speed hold never lowers the throttle under `THR_FLOOR` 40 % and raises it to it (new `Command.pitch_floor` / `thr_floor`);
+  the wanted sink may grow by at most `SINK_SLEW` 1.5 ft/s per real s (less sink is immediate); `Arbiter` forwards the landing's own event lines (`landing: ... short`, `landing go-around: <why>`, `EJECT`), which it dropped before.
+- **Untested in the air:** the 3.5 deg / 40 % / 1.5 ft/s-per-s numbers come from this one flight and two earlier ones. Open: whether a 3.5 deg floor is enough sink on steep entries and in the flare (idle at 30 ft is unchanged), whether 40 % at 160 kt holds the speed down, Elite.
+- **After the go-around the plane is handed back with nothing flying it** (`phase handover`, throttle stuck at max): it climbed to 8,494 ft at 553 kt, ran dry in ~150 s and crashed. Not fixed here (landing first); see the review of this flight.

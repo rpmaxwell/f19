@@ -190,3 +190,41 @@ def test_pitch_step_taps_toward_the_pitch_for_the_wanted_sink():
     assert a.pitch_step(c, None, 20.2, St(3.0, 135), -2.0, -10.0, 1.0) == ""          # taps are spaced
     assert a.pitch_step(c, None, 30.0, St(6.0, 135), -10.0, -10.0, 1.0)               # ... and nose down when the pitch is too high
     assert c.taps[-1][0] == NOSE_DOWN
+
+
+def test_pitch_step_never_commands_below_the_floor():
+    """2026-11-01 Leck: the model wanted ~3 deg (-10 ft/s) and the plane sank 17-21 ft/s at 2.1 deg; the landing floors the pitch at 3.5."""
+    from f19.pilot.loops import AltitudeHold
+    from f19.pilot.controls import NOSE_DOWN, NOSE_UP
+    class C:
+        def __init__(self): self.taps = []
+        def tap(self, k, h): self.taps.append((k, round(h, 2)))
+    class St:
+        def __init__(self, pitch, kt): self.att = type("A", (), {"pitch": pitch})(); self.speed_kt = kt
+    a, c = AltitudeHold(), C()
+    a.pitch_step(c, None, 10.0, St(5.6, 140), -1.0, -1.0, 1.0, floor=3.5)           # level: trim 5.6 + 1 / 3.64 = 5.87
+    assert a.pitch_step(c, None, 20.0, St(5.6, 140), -10.0, -1.0, 1.0, floor=3.5)     # wants ~3.1 deg: nose down
+    assert c.taps[-1][0] == NOSE_DOWN
+    assert a.pitch_step(c, None, 30.0, St(3.6, 140), -10.0, -1.0, 1.0) != ""           # no floor: 3.6 -> 3.1 is still tapped down
+    assert c.taps[-1][0] == NOSE_DOWN
+    assert a.pitch_step(c, None, 40.0, St(3.6, 140), -10.0, -1.0, 1.0, floor=3.5) == ""    # floored target 3.5: inside the deadband
+    assert a.pitch_step(c, None, 50.0, St(2.1, 140), -10.0, -1.0, 1.0, floor=3.5)          # under it: nose up
+    assert c.taps[-1][0] == NOSE_UP
+
+
+def test_speed_hold_throttle_floor():
+    from f19.pilot.loops import SpeedHold
+    from f19.pilot.controls import EQUALS, MINUS
+    class C:
+        def __init__(self): self.keys = []
+        def scan(self, code, shift, hold): self.keys.append(code)
+    class St:
+        def __init__(self, kt, thr): self.speed_kt = kt; self.systems = type("S", (), {"throttle": thr})()
+    def run(kt, thr, floor):
+        h, c = SpeedHold(), C(); h.target = 135; h.lead_s = 5.0
+        for i in range(4): ev = h.step(c, St(kt, thr), 10.0 + i * 0.5, 1.0, thr_floor=floor)
+        return c.keys
+    assert run(150, 40, None) == [MINUS]                 # too fast at 40 %: the hold lowers the power
+    assert run(150, 40, 40) == []                        # ... not below the floor
+    assert run(150, 50, 40) == [MINUS]                   # above it, it still can
+    assert run(150, 30, 40) == [EQUALS]                  # below the floor: up, whatever the speed

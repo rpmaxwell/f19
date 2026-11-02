@@ -406,3 +406,28 @@ def test_photo_run_pulls_up_over_the_target(egame, monkeypatch, photo_event):
     assert done_km is not None and done_km >= Attack.CLEAR_PAST_KM, done_km     # held until past the target
     assert any(l.startswith("pull-up over the target") for l in a.log)
     assert a.photographed == photo_event
+
+
+def test_landing_floors_the_pitch_and_power_below_300_ft_on_final():
+    ld, cmd, _ = _landing_step(alt=190, km_past_base=-3.0, spd=140)
+    assert cmd.pitch_floor == 3.5 and cmd.thr_floor == 40
+    ld, cmd, _ = _landing_step(alt=420, km_past_base=-6.0, spd=140)                  # above 300 ft: free
+    assert cmd.pitch_floor is None and cmd.thr_floor is None
+    ld, cmd, _ = _landing_step(alt=190, km_past_base=-3.0, spd=175)                  # fast: the power may still come down
+    assert cmd.pitch_floor == 3.5 and cmd.thr_floor is None
+    ld, cmd, _ = _landing_step(alt=22, km_past_base=1.05)                            # a go-around drops both
+    assert ld.state == "go-around" and cmd.pitch_floor is None and cmd.thr_floor is None
+
+
+def test_landing_wanted_sink_grows_slowly_when_short_unlatches():
+    """2026-11-01 Leck: `short` flipped the wanted sink +1 <-> -10 ft/s; the nose-down step sank the plane at 21 ft/s."""
+    from pilot_worlds import gamestate
+    from f19.core.types import FlightContext
+    from f19.core.clock import ManualClock
+    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "final"
+    def step(t, alt=200, km=3.3):
+        c.set(t); w = world(x=BASE[0], y=BASE[1] + km * K, alt=alt, spd=135, hdg=0.0, flags=0x02, throttle=50)
+        return ld.step(gamestate(w), FlightContext(c))
+    ld.vs_cmd, ld.vs_cmd_t = 1.0, 0.0                       # the short level-off was flying
+    v0 = step(0.0).vs_target; v1 = step(2.0).vs_target; v2 = step(4.0).vs_target
+    assert v0 <= 1.0 and v1 >= v0 - 1.5 * 2.0 - 1e-9 and v2 >= v1 - 1.5 * 2.0 - 1e-9 and v2 < v0

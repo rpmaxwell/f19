@@ -511,6 +511,8 @@ class Command:
     floor: float | None = None           # altitude floor guard, ft
     alt_hold: bool | None = None         # False: no pitch keys
     no_thr_up: bool | None = None
+    thr_floor: int | None = None         # landing: throttle % the speed hold never lowers below (and raises to, whatever the speed)
+    pitch_floor: float | None = None     # landing: pitch (deg) the pitch-direct glide control never commands below
     pitch_ctl: bool | None = None        # with vs_target: fly it by PITCH (AltitudeHold.pitch_step), not by the lagged vertical-speed taps
     speed_kt: float | None = None
     throttle_max: bool | None = None

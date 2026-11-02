@@ -37,7 +37,7 @@ GOLD = {
     '1792546698-None': '24fee4ce32c89d72',
     '1792715432-None': '742220200954daf5',
     '1792609731-150': '2153dd6842da01a8',
-    'synthetic-auto': '6956cf878f792667',
+    'synthetic-auto': 'fafae670fa40d831',
     'synthetic-strafe': '4372e5e4f7a62fb9',
     'synthetic-handover': '0ccc17f84ed0097e',
 }

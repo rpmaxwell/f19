@@ -190,6 +190,7 @@ class Arbiter:
                 self.landing = Landing(base, fix); self.phase = "landing"
             if self.phase == "landing":
                 c = self.landing.step(state, ctx); take(c, "landing")
+                events.extend(c.events)                    # the reasons (short / go-around / eject) were dropped until 2026-11-01
                 if c.done:
                     events.append(f"landing {self.landing.state}")
                     self.phase = "landed" if self.landing.state == "stopped" else "handover"
