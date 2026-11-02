@@ -32,7 +32,22 @@ def _runner(argv, order_at):
         return Order(Command(actions=(Action.EJECT,), banner="  DIRECTOR: BAILING OUT (enemy territory): no landing", done=True),
                      exit="director: ejected in enemy territory (no landing)", events=("EJECT in enemy territory: no landing",))
     r.routes.on_tick = on_tick
+    r.reader.gone = False                                                    # END.EXE running: the EGAME scan finds nothing
+
+    def offset(refresh=False):
+        if r.reader.gone: raise RuntimeError("F-19 data segment not found - is EGAME running?")
+        return 0
+    r.reader.offset = offset
     return r, emu
+
+
+def _until_exit(r, n=200):
+    """Tick until the run exits (the game has reached END.EXE): -> the results."""
+    out = []
+    for _ in range(n):
+        out.append(r.tick())
+        if out[-1].exit: break
+    return out
 
 
 def test_argument_defaults_on():
@@ -61,8 +76,12 @@ def test_eject_goes_out_by_default():
     results = [r.tick() for _ in range(3)]
     keys = emu.take()
     assert keys.count(SCAN_EJECT) == 1                                       # exactly one shifted F10
-    assert results[2].exit and results[2].exit.startswith("director: ejected") and not emu._held
+    assert results[2].exit is None and not emu._held                         # no exit yet: the emulator must run on to the debrief
     assert not any("suppressed" in e.text for e in results[2].events)
+    r.reader.gone = True
+    more = _until_exit(r)
+    assert more[-1].exit.startswith("director: ejected") and len(more) >= 2
+    assert not emu.take()                                                    # nothing is sent while waiting
 
 
 def test_gate_leaves_other_actions_and_commands_alone():
@@ -93,7 +112,9 @@ def test_dead_stick_ejects_after_the_tanks_stay_empty():
     results = []
     for _ in range(40):
         results.append(r.tick())
-        if results[-1].exit: break
+        if any("EJECT: out of fuel" in e.text for e in results[-1].events): break
+    r.reader.gone = True
+    results += _until_exit(r)
     assert results[-1].exit == "dead stick: out of fuel - ejected"
     assert emu.take().count(SCAN_EJECT) == 1
     assert any("EJECT: out of fuel" in e.text for res in results for e in res.events)
@@ -106,3 +127,47 @@ def test_dead_stick_not_with_fuel_on_the_ground_or_suppressed():
         assert all(r.tick().exit is None for _ in range(40)) and SCAN_EJECT not in emu.take()
     r, emu = _dry_runner(["--no-eject"], 0)
     assert all(r.tick().exit is None for _ in range(40)) and SCAN_EJECT not in emu.take()
+
+
+# --- the exit tick is logged, and a landing / eject waits for END.EXE (2026-11-02)
+
+class _Bus:
+    def __init__(self): self.frames = []
+    def publish(self, f): self.frames.append(f)
+
+
+def test_exit_tick_publishes_its_events():
+    r, emu = _runner([], order_at=3)
+    r.bus = bus = _Bus()
+    results = [r.tick() for _ in range(3)]
+    texts = [e.text for f in bus.frames for e in f.events]
+    assert any("EJECT in enemy territory" in t for t in texts) and any("EJECT sequence" in t for t in texts)
+    assert len(bus.frames) == 3                                              # the ejecting tick has its frame
+
+
+def test_wait_for_end_exe_needs_two_misses_and_times_out():
+    r, emu = _runner([], order_at=1)
+    r.tick(); emu.take()                                                     # the eject and the release go out on this tick
+    assert r._linger is not None
+    n = 0
+    while n < 30 and not (res := r.tick()).exit: n += 1                      # EGAME still found: lingers
+    assert not res.exit and n == 30 and not emu.take()
+    r.reader.gone = True
+    seen = [r.tick() for _ in range(40)]
+    assert any(x.exit for x in seen)
+    r2, _ = _runner([], order_at=1)
+    r2.tick(); r2.LINGER_MAX_S = 5.0
+    out = _until_exit(r2, 500)
+    assert "END.EXE not seen within 5 s" in out[-1].exit and out[-1].exit.startswith("director: ejected")
+
+
+def test_landed_exit_on_done_waits_for_end_exe():
+    from f19.pilot.arbiter import Decision
+    r, emu = _runner(["--exit-on-done"], order_at=10 ** 6)
+    r.exit_on_done = True
+    dec = Decision(command=Command(), overrides=Command(), want=0.0, route_want=0.0, phase="landed", behavior="landing", exit=None)
+    r.arb.step = lambda state, ctx: dec
+    first = r.tick()
+    assert first.exit is None and r._linger is not None
+    r.reader.gone = True
+    assert _until_exit(r)[-1].exit == r.LANDED_EXIT

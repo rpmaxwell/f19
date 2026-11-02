@@ -38,6 +38,7 @@ from f19.core.types import Action, Command, Frame
 from f19.core.units import GAME_PER_WALL, K
 from f19.memory import reader as R
 from f19.pilot.eject import LevelOut
+from f19.pilot.loops import LoopReport
 from f19.pilot.phases._common import EXTRA_FUEL
 from f19.rules import radar as rg
 from f19.rules.missiles import parse_missile_world
@@ -182,6 +183,8 @@ class Runner:
         self.allow_eject = allow_eject
         self.dead = 0.0
         self.dry_since = None                        # when the tanks first read 0 in the air (dead-stick eject)
+        self._ejected = False                        # an EJECT sequence ran: the exit waits for END.EXE like a landing
+        self._linger = None                          # (exit text, since, misses, next scan) once landed / ejected, until EGAME is gone
         self.game_clock, self._gc_log, self._gc_t0 = FrameClock(), 0.0, None   # measures only; nothing flies on it (core.clock.FrameClock)
         self.phase_log = []
         self._ev_seen, self._ev_next = None, 0.0
@@ -289,6 +292,7 @@ class Runner:
 
     def tick(self, now=None):
         now = self.clock.now() if now is None else now
+        if self._linger is not None: return self._linger_tick(now)
         m, ctx = self.modes, self.ctx
         try:
             state = self.reader.snapshot()
@@ -319,10 +323,9 @@ class Runner:
         self.controls.apply(dec.command, state, ctx, now)
         for k in dec.key_ups: self.controls.up(k)
         if dec.handover or dec.exit: self.release(roll_level=hdg_on)
-        if self.exit_on_done and dec.phase == "landed" and not dec.exit:
-            return TickResult(now, True, dec, exit=self.LANDED_EXIT, events=events)
-        if dec.exit:
-            return TickResult(now, True, dec, exit=dec.exit, events=events)
+        landed = self.exit_on_done and dec.phase == "landed" and not dec.exit
+        if landed or dec.exit:
+            return self._finish(now, state, dec, route, events, self.LANDED_EXIT if landed else dec.exit, wait_end=landed or self._ejected)
         if self.loops.airborne(state):
             for e in self.combat_log(now): self._event(now, e, events)
         rep = self.loops.step(self.controls, state, dec.command, ctx, dec.phase, dec.takeoff_active, now)
@@ -335,6 +338,38 @@ class Runner:
         if self.arb.attack is not None: self.arb.attack.key = ""
         self.sleep(self.PERIOD_S if self.memlog is None else self.PERIOD_MEMLOG_S)
         return TickResult(now, True, dec, rep, tf, events=events)
+
+    LINGER_MAX_S, LINGER_SCAN_S, LINGER_MISSES = 180.0, 2.0, 2
+
+    def _finish(self, now, state, dec, route, events, text, wait_end):
+        """The tick that ends the flight. Its events and a last frame are published (they were lost before 2026-11-02: the exit
+        tick returned ahead of the telemetry, so the CSV and events.txt stopped one tick early, and the EJECT / dead stick
+        lines reached only the console). A landing or an eject then does NOT exit at once: the emulator only runs while the
+        client is connected (it froze at speed 0 / at the key, before the game reached the debrief), so the run lingers with
+        every key up until EGAME's data segment is gone (END.EXE is running), then exits with `text`."""
+        try: self.bus.publish(self._frame(now, state, dec, LoopReport(), route, None, events))
+        except Exception as e:                       # noqa: BLE001  (a telemetry error must not lose the exit)
+            self.say(f"  final frame not published: {type(e).__name__}: {e}")
+        if not wait_end: return TickResult(now, True, dec, exit=text, events=events)
+        self._linger = (text, now, 0, now)
+        self.say("  fly: waiting for the game to reach END.EXE (debrief) - emulator stays connected, no keys")
+        return TickResult(now, True, dec, events=events)
+
+    def _linger_tick(self, now):
+        """After a landing or an eject: nothing flies, nothing is sent. Every LINGER_SCAN_S the EGAME data segment is looked for
+        again (a fresh scan: the cached offset would read END's memory as if it were EGAME); LINGER_MISSES misses in a row mean
+        END.EXE is running -> exit with the saved text. After LINGER_MAX_S the exit text says END.EXE was not seen."""
+        text, t0, misses, nxt = self._linger
+        if now >= nxt:
+            try: self.reader.offset(refresh=True); misses = 0
+            except RuntimeError: misses += 1
+            nxt = now + self.LINGER_SCAN_S
+            self._linger = (text, t0, misses, nxt)
+            if misses >= self.LINGER_MISSES: return TickResult(now, False, exit=text)
+        if now - t0 > self.LINGER_MAX_S:
+            return TickResult(now, False, exit=f"{text} (END.EXE not seen within {self.LINGER_MAX_S:.0f} s)")
+        self.sleep(self.PERIOD_S)
+        return TickResult(now, True)
 
     def _direct(self, state, dec, ctx):
         """The route provider's on_tick hook (FlightDirector, WP-7c): it may hand back an Order (a Command to merge into
@@ -389,6 +424,7 @@ class Runner:
         is confident. Blocks until the key is out (at most LevelOut.MAX_S)."""
         if Action.EJECT not in dec.command.actions: return dec
         dec.command = dataclasses.replace(dec.command, actions=tuple(a for a in dec.command.actions if a is not Action.EJECT))
+        self._ejected = True
         res = LevelOut(self.controls, self.reader, self.sleep, self.wall, self.say).run()
         dec.events.extend(f"EJECT sequence: {line}" for line in res.log)
         return dec

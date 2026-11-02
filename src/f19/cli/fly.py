@@ -193,6 +193,7 @@ def dry_run(args):
                              + (f"  {r.report.press}" if r.report and r.report.press else "")
                              + "".join(f"\n      {e.text}" for e in r.events))
             if r.exit: exit_msg = r.exit; break
+            if runner._linger is not None: exit_msg = runner._linger[0]; break   # landed / ejected: a replay has no END.EXE to wait for
     finally:
         if runner is not None: runner.release()
         csv_sink.close()

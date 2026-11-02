@@ -218,3 +218,17 @@ from damage with fuel left (only fuel 0 is detected), or above 150 ft with a tan
 up, then the 3 s). Difficulty effects on the ejection are unchecked. Known gap: the `EJECT` / `dead stick` event lines reached the console
 only; the exit tick returns before a telemetry frame is published, so the CSV and `events.txt` end at the tick before (director ejects
 too). Open: the post-go-around hand-back is still not flown by anything - a plane handed back with fuel left still flies on hands-off.
+
+### End of flight: wait for END.EXE, and log the last tick (2026-11-02, written from the two flights above; NOT yet flown)
+- **Problem (user, 2026-11-02; same as the 2026-10-30 TODO in `docs/design/refactor_plan.md`):** `fly --exit-on-done` exited the moment the plane stopped
+  (and an eject exited on the key). The DOSBox-X automation build only runs while a client is connected, so the emulator froze before the game could go on
+  to the debrief. The `EJECT` / `dead stick` lines also never reached the CSV / `events.txt`: the exit tick returned before the telemetry frame.
+- **Change (`Runner._finish` / `_linger_tick`):** the exit tick now publishes its events and a last frame. A landing (`--exit-on-done`) or an eject
+  then lingers with every key up, the client still connected, and rescans for EGAME's data segment every 2 s (`reader.offset(refresh=True)`, a fresh
+  scan: the cached offset would read END's memory as EGAME). Two misses in a row mean END.EXE is running -> the run exits with the original text
+  (`nav: landed and stopped - done`, or the eject text; status 0 / 10). After 180 s without a miss it exits anyway with "(END.EXE not seen within 180 s)".
+  Other exits (strafe done, not in flight) are unchanged. `fly --replay --dry-run` stops at the point where it would start waiting.
+- **Evidence it is enough:** after the dead-stick eject the game was frozen at the key (697 ft, 119 kt, two reads 6 s apart identical); when a client
+  next connected the data segment was gone (END running). No key to start the debrief was needed or sent. **Untested:** the whole wait live, whether
+  the game reaches END.EXE by itself after a *landing* (it may want a key at the "landed" screen - then the wait times out at 180 s and says so), and
+  that the 2 s scan does not disturb the game.

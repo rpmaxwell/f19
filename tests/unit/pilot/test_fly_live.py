@@ -296,12 +296,13 @@ def test_eject_order_reaches_the_emulator_as_shift_f10_and_the_runner_exits(monk
     prov = Provider(r.routes)
     r.routes = prov
     n = 0
-    msg = None
+    msg, gone = None, False
     for _ in range(40):
         prov.n = n; n += 1
         res = r.tick()
+        if r._ejected and not gone: gone = True; r.reader.offset = lambda refresh=False: (_ for _ in ()).throw(RuntimeError("END.EXE is running"))
         if res.exit: msg = res.exit; break
-    assert msg == "director: ejected in enemy territory (test)"
+    assert msg == "director: ejected in enemy territory (test)"      # after the wait for END.EXE (the data segment is gone)
     keys = emu.take()
     assert ("scan", 0x44, True, 0.2) in keys
     assert keys.count(("scan", 0x44, True, 0.2)) == 1
