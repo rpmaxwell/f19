@@ -81,6 +81,9 @@ def new_plan(argv=None):
                          "spare fuel buys one (default off: a loiter is not flown yet and costs planning time)")
     ap.add_argument("--landing-reserve", type=float, metavar="LB",
                     help="fuel to keep at landing, lb (profile landing_reserve_lb, default 1000); written to plan.json overrides")
+    ap.add_argument("--time-limit", metavar="SECONDS|off",
+                    help="game s after takeoff to reach the primary (default: the briefing's deadline, if it has one); 'off' ignores it. "
+                         "Written to plan.json as time_limit")
     ap.add_argument("--theater", default="auto", help="CE / NC / LB / PG (default: detect from the game's memory)")
     ap.add_argument("--roe", type=int, default=0, help="0 Cold War, 1 Limited, 2 Conventional")
     ap.add_argument("--mission", default="strike", choices=("strike", "air"))
@@ -119,9 +122,13 @@ def new_plan(argv=None):
     if a.sa14 != "auto": settings["sa14"] = a.sa14
     if a.landing_level: settings["landing"] = a.landing_level
     if a.fuel_estimate: settings["fuel_estimate"] = a.fuel_estimate
-    spec = dict(theater=a.theater, takeoff=takeoff, landing=M["landing"]["place"], profile=a.profile,
+    ld = M["landing"]
+    landing = ld["place"] if not (ld.get("carrier") or ld.get("flags", 0) & 0x200) \
+        else dict(x=ld["x"], y=ld["y"], label=ld["place"] or "Carrier", carrier=True)
+    spec = dict(theater=a.theater, takeoff=takeoff, landing=landing, profile=a.profile,
                 extra_fuel=a.extra_fuel, settings=settings, overrides=dict(loiter=a.loiter))
     if a.landing_reserve is not None: spec["overrides"]["landing_reserve_lb"] = a.landing_reserve
+    if a.time_limit: spec["time_limit"] = "off" if a.time_limit == "off" else float(a.time_limit)
     if a.objective != "cost": spec["objective"] = a.objective
     json.dump(spec, open(D / "plan.json", "w"), indent=1)
     print(f"mission: {', '.join(f'{t['role']} {t.get('task', '?')} {t['object']} at {t['place']}' for t in M['targets'])}; "

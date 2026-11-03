@@ -20,18 +20,14 @@ RADIUS_FLOOR_KM = 20.0
 
 DEFAULTS = dict(
     # --- hard limits (validator rejects a route that breaks one) ---
-    min_turn_radius_km=RADIUS_FLOOR_KM,
+    min_turn_radius_km=RADIUS_FLOOR_KM,   # at turn_ref_kt; the router scales it by (fastest planned speed / turn_ref_kt) when above 1
     fuel_loaded_lb=10000.0,    # internal fuel at takeoff (EGAME 0x3cce sets 10000)
     extra_fuel_bays=0,         # Extra Fuel tanks carried (0-3; plan.json "extra_fuel" sets it): +1900 lb each, transferred
                                # by nav when fuel < 500 lb (phases.FuelTransfer); no weight, no EMV until then
     landing_reserve_lb=1000.0, # must be left at landing (the score doesn't need it: see the report's cost line)
-    cruise_ft=700.0,           # fuel-optimal cruise where no radar site would see the plane at this height
-    threat_ft=250.0,           # below 300 ft wherever a site would see the plane at cruise_ft (EMV 13 -> 4 at Veteran)
-    alt_lead_km=6.0,
-    low_in_enemy_from_opp=3,   # at this opponent level (3 = Elite) and above, threat_ft over all enemy ground           # start the descent / stay low this far before / after a threat stretch
-    min_high_km=15.0,          # a gap shorter than this between two low stretches stays low (no yo-yo)
-                               # mountains are walls at either height (never climb over)
-    mountain_ft=200.0,         # terrain this tall is a wall
+    cruise_ft=250.0,           # the one altitude, whole flight (2026-11-03: altitude barely moves radar exposure; speed does).
+                               # Low, as behind enemy lines. Radar exposure is managed by speed (enemy cells and radar overrides)
+    mountain_ft=200.0,         # terrain this tall is a wall (never climb over)
     clear_km=2.0,              # no wall within this distance of the flown path (nav cross-track + margin)
     plan_margin_km=1.5,        # corridors are planned this much wider than clear_km, so 20 km arcs
                                # (which cut inside their corners) still keep clear_km
@@ -52,6 +48,7 @@ DEFAULTS = dict(
     # --- radar (radar.py, analysis/radar_game.py) ---
     radar_margin=10.0,         # a site counts as seeing the plane when return + EMV > 100 - this
     pulse_cost_samples=3.0,    # one expected seen pulse costs this many enemy samples (ID = 10, launch = mission)
+    turn_ref_kt=190.0,         # the speed RADIUS_FLOOR_KM was measured at (nav's turn-rate cap is in deg/s, so radius grows with speed)
     turn_bank_deg=12.0,        # bank in a 0.8 deg/s turn: EMV ~7 level -> ~10 turning (2026-10-14) = ~12 deg
     loiter_bank_deg=25.0,      # bank in nav's 1.6 deg/s loiter turn (same scaling)
     bay_open_s=15.0,           # bay open before a photo point / Maverick launch (+24 EMV)
@@ -76,8 +73,12 @@ DEFAULTS = dict(
     # nav_hold_kt, burning the measured nav_lb_min. 18 logged flights (python -m f19.cli.fuel_log summary, 2026-10-21):
     # 62.1 lb/min pooled, 191 kt mean. None = the fuel model's speed for the planned throttle (when nav flies per-leg
     # throttle). Refit both from the summary as flights accumulate.
-    nav_hold_kt=190.0,
+    nav_hold_kt=None,          # None (2026-11-03): each step flies the fuel model's speed for its regime (least lb/km in friendly cells,
+                               # least lb/min in enemy cells, slower still where the radar override says so) and the autopilot follows the
+                               # route's per-leg speed_kt. A number holds that one speed everywhere (a time limit sets one: meet_time_limit)
     nav_lb_min=62.1,
+    nav_ref_kt=190.0,          # the speed nav_lb_min was measured at; a held speed above it burns the fuel model's ratio more
+    deadline_margin_s=120.0,   # game s the primary is planned to be reached before a time limit (the limit itself is the hard check)
     fuel_ref_lb=6000.0,        # fuel weight assumed for search-time speeds (the report integrates the real one)
     # --- objective ---
     objective="cost",          # how the planned options are ranked: "cost" (route cost, the fuel/transit-km proxy), "points"

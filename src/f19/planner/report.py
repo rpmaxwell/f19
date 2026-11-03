@@ -141,8 +141,8 @@ def report(pl, best, results, summ, sim):
          f"objective (transit km): enemy km x{r.enemy_km:.2f} (coldwar credit {r.coldwar:.2f}), one sample = {r.sample_km:.1f} km, "
          f"one seen pulse = {P['pulse_cost_samples']:g} samples, SA-14 minute = {P['sa14_cost_samples_per_min']:g} samples, "
          f"corner {P['turn_simplicity_km']:g} km + banked-arc exposure; min turn radius {P['min_turn_radius_km']:.0f} km, "
-         f"altitude {P['cruise_ft']:.0f} ft where no site would see the plane, {P['threat_ft']:.0f} ft where one would "
-         f"(from {P['alt_lead_km']:g} km before)", ""]
+         f"one altitude, {P['cruise_ft']:.0f} ft, all flight; speed is the stealth lever (fuel-optimal where safe, slower in enemy "
+         f"cells and where a site would see the plane)", ""]
     L += sa14_block(pl, sim) + radar_block(pl, sim) + ["", f"CHOSEN: {best['tag']}"]
     for o in results:
         if o is not best: L.append(f"  also: {o['tag']}: cost {o['cost']:.0f}" + (f", {len(o['errors'])} errors" if o["errors"] else "")
@@ -158,6 +158,11 @@ def report(pl, best, results, summ, sim):
           f"cold-war samples in enemy cells: {s['enemy_samples'][0]}-{s['enemy_samples'][1]} (64 s phase unknown); "
           f"{s['lb_per_sample']:.0f} lb per sample at the enemy setting"]
     fu = best["fuel"]
+    tl = best.get("time_limit")
+    if tl:
+        L.append(f"time limit: primary reached {tl['arrive_s'] / 60:.1f} game min after takeoff, limit {tl['limit_s'] / 60:.1f} "
+                 f"(margin {tl['margin_s']:.0f} s), flown at {tl['kt']:.0f} kt" + (" (sped up to meet it)" if best.get("hold_kt") else "")
+                 + (" - LATE" if tl["late_s"] > 0 else ""))
     for x in fu.get("transfers", []):
         L.append(f"Extra Fuel transfer planned at {x['t'] / 60:.0f} game min ({x['km']:.0f} km): fuel below 500 lb, nav switches "
                  f"to the tank's station and presses Enter")
@@ -282,7 +287,9 @@ def draw(pl, best, samples):
 def route_json(pl, best, spec, summ):
     """route.json (schema 2): the spec as planned, the profile, the summary and the points (route_points)."""
     pts = best["pts"]
-    return dict(schema=2, spec=spec, profile=({k: v for k, v in pl.P.items() if k not in profiles.OBJECTIVE_KEYS} if pl.objective == "cost" else pl.P), summary=summ, chosen=best["tag"], errors=best["errors"],
+    prof = {k: v for k, v in pl.P.items() if k not in profiles.OBJECTIVE_KEYS} if pl.objective == "cost" else dict(pl.P)
+    if best.get("hold_kt"): prof.update(nav_hold_kt=best["hold_kt"], cruise_kt=best["hold_kt"])    # sped up for a time limit: nav flies it
+    return dict(schema=2, spec=spec, profile=prof, summary=summ, chosen=best["tag"], errors=best["errors"],
                 takeoff_heading=spec.get("takeoff_heading"),
                 waypoints_game=[[[float(p[0]), float(p[1])], l] for p, l, _ in pts],
                 points=route_points(pl, best))

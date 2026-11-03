@@ -76,9 +76,11 @@ class Router:
     def __init__(self, world, radar, profile, regimes):
         """Costs in transit km (profiles.py): fuel by regime, seen pulses and SA-14 minutes priced in samples."""
         self.W, self.RM, self.P = world, radar, profile
-        self.R = profile["min_turn_radius_km"] * K
         P, f, a = profile, profile["fuel_ref_lb"], profile["cruise_ft"]
         self.e_set, self.t_set = regimes.pick(True, f, a), regimes.pick(False, f, a)
+        # nav's turn-rate cap is in deg/s, so a corner's radius grows with speed: scale the 190 kt floor by the fastest planned speed
+        fastest = float(P.get("nav_hold_kt") or max(self.e_set.kt, self.t_set.kt))
+        self.R = profile["min_turn_radius_km"] * max(1.0, fastest / P["turn_ref_kt"]) * K
         self.sample_km = regimes.lb_per_sample(f, a) / self.t_set.lb_km       # transit km one sample is worth
         cd = P["coldwar_discount"]
         self.coldwar = fuelplan.coldwar_credit(regimes, P) if cd == "auto" else float(cd)

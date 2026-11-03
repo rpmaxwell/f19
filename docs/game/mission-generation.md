@@ -94,3 +94,44 @@ matching target record exists in the NC data, not just bad luck. 9/10/37/40/41 a
 **Not proof:** absence in 36k deals is strong evidence, not a disassembly proof; the table-matching code was not re-read for these rows.
 Also: as *secondary* the generator never deals 0-3, 19, 20, 22, 26, 34-37, 40, 41, 44 and 47-55 (by the primary-only rules above, plus
 the airstrip/deadline rules), and 7/8 almost never (9 and 2 deals).
+
+### CORRECTION / cause for 34 and 35 (Sub Pen), 2026-11-02 — found by disassembly + offline generator runs
+
+Missions 34/35 are not missing from the data; the North Cape Sub Pen is just unreachable by the target picker.
+- Target pick (START cs:7738): random position -> `cs:866C` -> `cs:6E8C` finds the *nearest 3D object* around that position, then
+  matches a place record with the same X,Y (else builds a scratch record, class = shape + 0x100). `6E8C` skips objects whose
+  shape has category byte 0 (table ds:C162 = the .WLD category table), and **scans only LOD 1 and LOD 2** (`cmp [bp-0xc],2; jg` at cs:7049).
+- NC.3DT holds exactly one shape-70 (Sub Pen, category byte 16 = what missions 34/35 ask for) object, at **LOD 3**, tile id 2 of
+  the LOD-3 list, cell (10,9), offset (512,-512) = waypoint (21760,13568) = the "Severomorsk" place record. LOD 3 is never scanned, so
+  the Sub Pen can never be picked. (All other NC targets sit in LOD 1/2.)
+- Offline test (Generator on `dumps/menu/briefing.bin`, game dir = a symlinked copy with NC.3DT/NC.3DG patched; 1500 seeds per level, NC):
+  original files: 0 deals of 34/35. Patched: Cold War 169 primary mission 34; Limited 89 of 34 + 91 of 35 as primary; Conventional 493 of 35
+  as primary (plus secondaries). Deals read "Sub Pen at Severomorsk (21760,13568)".
+- **The patch:** move that object from LOD 3 to LOD 2. NC.3DT: remove (512,-512,0,70) from lists[3][2]; add (0,0,0,70) to lists[2][20]
+  (id 20 is unused, empty); NC.3DG: byte at 274 + 2*16 + (42&3) + (37&3)*4 = offset 312 changes from 16 (an empty list) to 20. File
+  sizes do not change. Coordinates: LOD 2 units are 4x finer, LOD-2 cell (42,37), local offset (0,0).
+- **Secret airstrip (missions 0-3) is the same story, 2026-11-02:** it is not "placed by the generator". It is a real 3D "Airstrip" object
+  (name slot 73 in NC.WLD, shape 73, 1 face). NC.3DT has two, at LOD 2: waypoints (24832,21248) and (20736,15104). But NC.WLD's category
+  table byte for slot 73 is 0 (the finder skips category 0), whereas GULF.WLD has 1 for its AirStrip (slot 80), so only the Gulf
+  deals 0-3 (400 offline deals per theater: PG 139 hits, NC/CE/LB 0; LB also has one airstrip object, not checked). Patching
+  NC.WLD category byte 73 to 1 (offset name_start(full) - 357 + 73) makes the offline generator deal 0-3 in NC at every level (about 5-13% of
+  deals), at those two airstrips. Cold War 2/3 and level masks behave as in the catalog. Same untested caveat as the Sub Pen: not flown.
+- **Live check 2026-11-03:** with the patched NC files installed (originals in `F19_DATA/game_backup/2026-11-02/`) and START already running
+  (no restart), `select_by_seed` with seed 0xefae0b46 (NC, Limited War, Veteran, strike) dealt exactly the predicted mission:
+  #35 destroy Sub Pen at Severomorsk + #14 TankFarm at Murmansk, 524 km, fuel est 8384. So START re-reads the .WLD/.3DT/.3DG at each
+  generation, and the first live run of the seed-poke sequence worked from the options menu with "Select New Mission" highlighted
+  (a first attempt with the cursor elsewhere left ds:CA6A at 0 and changed nothing but the seed).
+- **Untested:** flying it. Whether END/EGAME still scores and renders the Sub Pen from LOD 2 (bombs snap to the nearest 3D object;
+  which LODs that search covers in EGAME is not read yet), and what the Sub Pen looks like at LOD 2 draw range.
+
+## Planner time limit (2026-11-03)
+- The planner now enforces the briefing deadline (`plan.json` `time_limit`: `"auto"` default = `deadline_raw` x 32 game s, `"off"`, or seconds).
+  It times the first launch / photo / overfly point of the primary on the planned clock (takeoff = 0). If that is later than the limit minus
+  `deadline_margin_s` (120 s), nav's held speed (`nav_hold_kt`, also written to route.json `profile.cruise_kt`, which `fly` uses) is raised until
+  it fits, capped at what 80 % throttle holds (`fuelplan.max_hold_kt`); still late -> error "time limit: ...", `route.invalid.json`.
+  Applies to every mission with a deadline, not only airstrip / supply drop. Burn above 190 kt: `nav_lb_min` x the fuel model's burn ratio
+  (`fuelplan.hold_lb_min`); a light plane's 50 % already holds ~230 kt, so per-km burn can fall while the per-minute burn does not.
+- **Established by:** unit tests on the golden CE route (offline). **Untested / assumed:** that the game clock the deadline is measured against
+  starts at takeoff (it may start at briefing start time with the ground time before takeoff counting); that nav holds 235+ kt as well as 190;
+  radar exposure is still evaluated at the model's speed, not the sped-up one. Not applied in-flight (`api.route`, start_t > 0). The route
+  itself is not shortened to meet a limit (no cheaper-radar re-plan as for fuel yet). The airstrip landing and relaunch are separate work.

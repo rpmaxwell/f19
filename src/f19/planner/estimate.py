@@ -19,14 +19,15 @@ candidate that fails the estimate fails the router too; one that passes still go
 import math
 from dataclasses import dataclass
 
+from . import fuelplan
 from .fuelplan import TANK_LB
 from .world import GROUND_KMH_PER_KT, K
 
 
 def lb_per_km(P):
-    """Planned burn per km: nav_lb_min at nav_hold_kt (x burn_factor), as fuelplan.integrate burns it."""
-    if not P.get("nav_hold_kt"):
-        raise ValueError("estimate: the profile has no nav_hold_kt (per-leg speeds): no single lb/km")
+    """Planned burn per km: nav_lb_min at nav_hold_kt (x burn_factor), as fuelplan.integrate burns it. Without nav_hold_kt
+    (per-leg speeds) the model's least lb/km at cruise_ft, a lower bound, so the estimate stays optimistic."""
+    if not P.get("nav_hold_kt"): return fuelplan.min_lb_km(P)
     return P["nav_lb_min"] / (P["nav_hold_kt"] * GROUND_KMH_PER_KT / 60) * P["burn_factor"]
 
 

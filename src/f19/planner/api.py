@@ -242,7 +242,7 @@ def _target_element(pl, goal, prev_xy):
 
 def _landing_piece(pl, goal, prev_xy):
     if goal.side: return pl.landing(goal.side, goal.base)
-    pieces = [pl.landing(s, goal.base) for s in ("N", "S")]
+    pieces = [pl.landing(s, goal.base) for s in pl.landing_sides(goal.base)]
     return min(pieces, key=lambda pc: math.dist(pc["pts"][0][0], prev_xy))
 
 

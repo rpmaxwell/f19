@@ -25,6 +25,10 @@
     "sa14_live": [[7, 13], ...],               # optional: SA-14 cells nav read at takeoff (default: all of the file's)
     "mode": "mission" | "mountain_loiter",     # mountain_loiter: no targets, takeoff -> loiter -> landing
     "loiter_cell": [4, 11],                    # mountain_loiter: the cell (default: best quiet cell)
+    "time_limit": "auto" | "off" | seconds,    # reach the primary within this many game s of takeoff: "auto" (default) is the
+                                               # briefing's deadline (missions with a time limit), else none. If the route
+                                               # reaches it late, nav's held speed is raised (cap: 80 % throttle) and its
+                                               # burn re-modelled; still late -> a "time limit" error
     "extra_fuel": 0                            # Extra Fuel tanks in the loadout (0-3), decided after the briefing and
                                                # the ordnance screen: +1900 lb each, nav transfers one whenever fuel < 500 lb
   }
@@ -110,7 +114,8 @@ def mission_dict(mission):
     """The planner works on the mission_mem.json dict (scripts/read_mission.py); a core Mission is converted."""
     if mission is None or isinstance(mission, dict): return mission
     tg = [dict(role=t.role, x=t.x, y=t.y, place=t.place, object=t.object, task=t.task,
-               **({"record": t.record} if t.record is not None else {})) for t in mission.targets]
+               **({"record": t.record} if t.record is not None else {}),
+               **({"deadline_raw": t.deadline_raw} if t.deadline_raw else {})) for t in mission.targets]
     rd = [dict(place=r.place, system=r.system, x=r.x, y=r.y, kind=r.radar_type, type="D" if r.doppler else "P",
                range_km=r.range_km, **({"record": r.record} if r.record is not None else {})) for r in mission.radars]
     out = dict(theater=mission.theater.value if mission.theater else None, targets=tg, radars=rd)
@@ -210,17 +215,29 @@ class Planner:
         x, y, name, carrier = self.W.place(self.spec["takeoff"])
         h = self.spec.get("takeoff_heading", game_takeoff_heading(self.th, carrier))
         c = np.array([x, y]) + from_hdg(h) * self.P["climb_km"] * K
-        return fixed([((x, y), f"Takeoff ({name})", {"kind": "takeoff"}), (c, "Climb-out", {"kind": "climb"})])
+        at = {"kind": "takeoff", **({"carrier": True} if carrier else {})}
+        return fixed([((x, y), f"Takeoff ({name})", at), (c, "Climb-out", {"kind": "climb"})])
 
     def landing(self, side, base=None):
         """Landing piece on the N or S side of `base` (default: the spec's landing)."""
-        x, y, name, _ = self.W.place(self.spec["landing"] if base is None else base)
+        x, y, name, carrier = self.W.place(self.spec["landing"] if base is None else base)
         s = -1 if side == "N" else 1                       # N: fix north of the field, fly south onto it
         P = self.P
         return fixed([((x, y + s * (P["approach_km"] + P["straight_in_km"]) * K), "Intercept", {"kind": "intercept"}),
                       ((x, y + s * P["approach_km"] * K), "Approach fix", {"kind": "approach"}),
                       ((x, y + s * P["final_km"] * K), "Final", {"kind": "final"}),
-                      ((x, y), f"Landing ({name})", {"kind": "landing"})])
+                      ((x, y), f"Landing ({name})", {"kind": "landing", **({"carrier": True} if carrier else {})})])
+
+    def landing_sides(self, base=None, other=False):
+        """Approach sides worth planning: both for a field; for a carrier only the one that lands in the takeoff direction
+        (the arrestor wire, EGAME 0x41a2, catches only a plane heading within 45 deg of it; docs/game/landing-takeoff.md), or with
+        other=True only the opposite one (the fallback when that approach cannot be routed). Landing heading south (takeoff 180)
+        = the fix is north: "N". An explicit spec "approach" wins."""
+        want = self.spec.get("approach", "auto")
+        if want != "auto": return [want]
+        if not self.W.place(self.spec["landing"] if base is None else base)[3]: return ["N", "S"]
+        wire = "S" if game_takeoff_heading(self.th, False) < 90 else "N"
+        return [wire] if not other else ["N" if wire == "S" else "S"]
 
     def targets(self, order):
         tg = {t["role"].rstrip("?"): t for t in self.M["targets"]}
@@ -518,17 +535,64 @@ class Planner:
         errs += self.attack_checks(pts)
         bays = {l for p, l, a in pts if a.get("kind") in ("photo", "launch")}
         start = dict(start_fuel=start_fuel, start_t=start_t, tanks_left=tanks_left)
-        fuel = fuelplan.integrate(self.W, self.RM, self.P, pts, bays, **start)
+        P, tl = self.P, None
+        limit = self.time_limit() if start_t == 0.0 else None       # the limit is on the clock from takeoff
+        fuel = fuelplan.integrate(self.W, self.RM, P, pts, bays, **start)
+        if limit is not None and (roles is None or "primary" in roles):
+            P, fuel, tl = self.meet_time_limit(pts, bays, start, fuel, limit)
+            if tl and tl["late_s"] > 0:
+                errs.append(f"time limit: the primary is reached at {tl['arrive_s'] / 60:.1f} game min, the limit is {limit / 60:.1f} "
+                            f"({tl['kt']:.0f} kt, the fastest the throttles hold)")
         split = fuelplan.split_at_alt(pts, fuel["steps"])           # one altitude per leg for nav
         if len(split) != len(pts):
-            pts = split; fuel = fuelplan.integrate(self.W, self.RM, self.P, pts, bays, **start)
+            pts = split; fuel = fuelplan.integrate(self.W, self.RM, P, pts, bays, **start)
         reserve = self.P["landing_reserve_lb"]
         if fuel["fuel_land"] < reserve:
             errs.append(f"fuel at landing {fuel['fuel_land']:.0f} lb, below the {reserve:.0f} lb reserve "
                         f"({fuel['fuel0']:.0f} loaded)")
         have = {t["role"].rstrip("?") for t in self.M["targets"]}
         return dict(seq=seq, V=V, pts=pts, cost=self.router.route_cost(V) + self.bay_cost(pts), errors=errs, log=log, fuel=fuel,
-                    roles=have if roles is None else have & set(roles))
+                    roles=have if roles is None else have & set(roles), time_limit=tl,
+                    hold_kt=P["nav_hold_kt"] if P is not self.P else None)
+
+    def time_limit(self):
+        """Game s after takeoff by which the primary must be reached, or None. plan.json "time_limit": "auto" (default: the
+        briefing's deadline, deadline_raw x 16 clock units of 2 s; the game floors it, so this never plans late), "off", or
+        seconds. Untested against a live clock: assumes the clock starts at takeoff (docs/game/mission-generation.md)."""
+        v = self.spec.get("time_limit", "auto")
+        if v in (None, "off", False): return None
+        if v != "auto": return float(v)
+        t = next((t for t in self.M["targets"] if t["role"].rstrip("?") == "primary"), None)
+        raw = (t or {}).get("deadline_raw")
+        return float(raw) * 32.0 if raw else None
+
+    @staticmethod
+    def arrival_s(pts, fuel, role="primary"):
+        """Game s the route first reaches an attack point (run-in aside: launch / photo / overfly) of role, or None."""
+        j = next((i for i, (_, _, a) in enumerate(pts) if a.get("role") == role and a.get("kind") in ("launch", "photo", "overfly")), None)
+        if j is None: return None
+        st = next((s for s in fuel["steps"] if s["leg"] == j), None)
+        return float(st["t"]) if st else float(fuel["t_end"])
+
+    def meet_time_limit(self, pts, bays, start, fuel, limit):
+        """Raise nav's held speed until the primary is reached limit - deadline_margin_s after takeoff (the route is kept; time
+        scales with 1/speed, the burn from the fuel model). -> (profile used, fuel plan, info dict: limit_s, arrive_s,
+        kt, late_s (> 0: not met)); the speed is capped at what the throttles hold (fuelplan.max_hold_kt)."""
+        P0 = self.P
+        arr = self.arrival_s(pts, fuel)
+        steps = fuel["steps"]
+        # per-leg speeds: start from the plan's mean speed, then hold one speed that is fast enough (the radar override still slows)
+        kt = float(P0["nav_hold_kt"] or (sum(s_["km"] for s_ in steps) / max(sum(s_["km"] / s_["kt"] for s_ in steps), 1e-9) if steps else 0))
+        if arr is None or not kt: return P0, fuel, None
+        t0, goal, cap = start["start_t"], limit - P0["deadline_margin_s"], float(fuelplan.max_hold_kt(P0))
+        P = P0
+        for _ in range(6):
+            if arr <= goal or kt >= cap: break
+            kt = min(cap, math.ceil(kt * (arr - t0) / max(goal - t0, 1.0)))
+            P = {**P0, "nav_hold_kt": kt, "cruise_kt": kt}
+            fuel = fuelplan.integrate(self.W, self.RM, P, pts, bays, **start)
+            arr = self.arrival_s(pts, fuel)
+        return P, fuel, dict(limit_s=limit, arrive_s=arr, kt=kt, late_s=max(0.0, arr - limit), margin_s=P0["deadline_margin_s"])
 
     def points_proxy(self, r):
         steps = r["fuel"]["steps"]
@@ -659,10 +723,17 @@ class Planner:
 
     def _run(self):
         self._in_run = True
-        try: return self._run_options()
+        try:
+            try: return self._run_options()
+            except PlanError as e:
+                if len(self.landing_sides()) != 1 or self.spec.get("approach", "auto") != "auto" or len(self.landing_sides(other=True)) != 1: raise
+                # a carrier whose wire-side approach cannot be routed (e.g. too near the map edge to turn onto it): the other side
+                self.log.append(f"carrier: no plan lands in the takeoff direction, where the arrestor wire is ({str(e).splitlines()[0][:120]}): "
+                                "planning the other approach; the wire will not catch a plane landing that way, the brakes must stop it")
+                return self._run_options(other_side=True)
         finally: self._in_run = False; self._close_workers()
 
-    def _run_options(self):
+    def _run_options(self, other_side=False):
         roles_known = all(not t["role"].endswith("?") for t in self.M["targets"])
         order_mode = self.spec.get("target_order", "primary-first")
         if not roles_known and order_mode != "auto":
@@ -673,7 +744,7 @@ class Planner:
         if order_mode == "auto" and len(have) == 2: orders.append(("secondary", "primary"))
         if self.objective != "cost" and have == {"primary", "secondary"} and self.mode == "mission":
             orders.append(("primary",))               # the secondary is optional once time in the air costs points
-        sides = [self.spec["approach"]] if self.spec.get("approach", "auto") != "auto" else ["N", "S"]
+        sides = self.landing_sides(other=other_side)
         if self.mode == "mountain_loiter":
             if not self.loiters: raise PlanError("mountain_loiter: no loiter cell (see the planner log)")
             orders = [()]
@@ -868,12 +939,11 @@ class Planner:
     # ---- the fuel bound
     def loiter_fuel_need(self, order, side, lo):
         """A lower bound (lb) on the fuel any VALID plan of this order / approach side / loiter burns, or None when the profile
-        has no single burn per km (no nav_hold_kt). With nav_hold_kt every step burns nav_lb_min at nav_hold_kt, so fuel is
-        lb_per_km x the route's length; the length is at least the straight lines through what the route must visit: the
+        has no single burn per km. With nav_hold_kt every step burns nav_lb_min at nav_hold_kt, so fuel is
+        lb_per_km x the route's length; per-leg speeds (no nav_hold_kt) use the model's least lb/km, a lower bound; the length is at least the straight lines through what the route must visit: the
         takeoff and landing pieces, each target (a valid plan passes within 0.5 km of an overfly / photo target; a Maverick
         target only within maverick_launch_km of its launch point), and a vertex of the racetrack, then loiter_min_laps laps."""
         P = self.P
-        if not P.get("nav_hold_kt"): return None
         tg = {t["role"].rstrip("?"): t for t in self.M["targets"]}
         way = [(self.takeoff()["pts"][-1][0], 0.0)]                  # (xy, slack): the route passes within slack of xy
         for el in self.targets(order):

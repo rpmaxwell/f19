@@ -124,3 +124,62 @@ def test_integrate_start_state(kol):
     assert c["steps"][0]["fuel"] == 5000.0 and c["steps"][0]["t"] == 1234.0 and c["fuel0"] == 5000.0
     burn_a = a["fuel0"] - a["fuel_land"]; burn_c = c["fuel0"] - c["fuel_land"]
     assert abs(burn_a - burn_c) < 1e-6 and abs((c["t_end"] - 1234.0) - a["t_end"]) < 1e-6
+
+
+# ------------------------------------------------------------------------------------------------ time limit
+def test_hold_burn_scales_above_the_measured_speed():
+    from f19.planner import fuelplan, profiles
+    P = profiles.load(overrides=dict(nav_hold_kt=190.0)); reg = fuelplan.Regimes(P)
+    assert fuelplan.hold_lb_min(reg, P, 6000, 700, 16, 190) == P["nav_lb_min"]
+    assert fuelplan.hold_lb_min(reg, P, 6000, 700, 16, 250) > P["nav_lb_min"]
+    assert 190 < fuelplan.max_hold_kt(P) < 600
+
+
+def test_time_limit_from_the_briefing(kol):
+    ref, ctx = kol
+    ctx.M["targets"][0]["deadline_raw"] = 100
+    assert ctx.time_limit() == 3200.0                     # 100 x 16 clock units x 2 s
+    ctx.spec = {**ctx.spec, "time_limit": "off"}; assert ctx.time_limit() is None
+    ctx.spec = {**ctx.spec, "time_limit": 900}; assert ctx.time_limit() == 900.0
+    ctx.spec = {k: v for k, v in ctx.spec.items() if k != "time_limit"}
+    del ctx.M["targets"][0]["deadline_raw"]; assert ctx.time_limit() is None
+
+
+def test_meet_time_limit_speeds_up_the_hold(kol):
+    from f19.planner import api, fuelplan
+    ref, ctx = kol
+    flown = [((p["x"], p["y"]), p["label"],
+              {k: v for k, v in p.items() if k not in ("x", "y", "label") + api._COMPUTED or p.get("kind") == "probe"})
+             for p in ref["points"]]
+    bays = {l for _, l, a in flown if a.get("kind") in ("photo", "launch")}
+    start = dict(start_fuel=None, start_t=0.0, tanks_left=None)
+    base = fuelplan.integrate(ctx.W, ctx.RM, ctx.P, flown, bays, **start)
+    arr = ctx.arrival_s(flown, base)
+    assert arr and arr < base["t_end"]
+    P, fuel, tl = ctx.meet_time_limit(flown, bays, start, base, arr + ctx.P["deadline_margin_s"])   # already in time: untouched
+    assert P is ctx.P and tl["late_s"] == 0 and tl["kt"] == ctx.P["nav_hold_kt"]
+    limit = arr * 0.85
+    P, fuel, tl = ctx.meet_time_limit(flown, bays, start, base, limit)
+    print(f"limit {limit:.0f} s: {tl['kt']:.0f} kt, arrive {tl['arrive_s']:.0f} s, fuel {base['fuel_land']:.0f} -> {fuel['fuel_land']:.0f}")
+    assert tl["late_s"] == 0 and tl["arrive_s"] <= limit and tl["kt"] > ctx.P["nav_hold_kt"]
+    # the burn per MINUTE never drops below nav's measured one (per km it can: a light plane's 50 % holds 230 kt)
+    assert P["cruise_kt"] == tl["kt"] and min(s["lb_min"] for s in fuel["steps"] if not s["override"]) >= ctx.P["nav_lb_min"]
+    assert all(s["kt"] == tl["kt"] for s in fuel["steps"] if not s["override"])
+    P, fuel, tl = ctx.meet_time_limit(flown, bays, start, base, arr * 0.3)      # impossible: capped, reported late
+    assert tl["late_s"] > 0 and tl["kt"] == fuelplan.max_hold_kt(ctx.P)
+
+
+# ------------------------------------------------------------------------------------------------ one altitude, per-leg speed
+def test_one_altitude_and_per_leg_speeds_by_default(egame):
+    """2026-11-03: the whole flight at cruise_ft; the speed varies (fuel-optimal in friendly cells, slower in enemy ones)."""
+    from f19.planner import api, fuelplan
+    ref, mission = golden(KOL)
+    ctx = api.context(ref["spec"], mission)
+    assert ctx.P["nav_hold_kt"] is None and ctx.P["cruise_ft"] < 300
+    flown = [((p["x"], p["y"]), p["label"], {k: v for k, v in p.items() if k not in ("x", "y", "label") + api._COMPUTED
+                                              or p.get("kind") == "probe"}) for p in ref["points"]]
+    tl = fuelplan.integrate(ctx.W, ctx.RM, ctx.P, flown)
+    assert {s["alt"] for s in tl["steps"]} == {ctx.P["cruise_ft"]}
+    kts = {s["enemy"]: s["kt"] for s in tl["steps"] if not s["override"]}
+    assert len({s["kt"] for s in tl["steps"]}) > 1 and kts[False] > kts[True]
+    assert fuelplan.min_lb_km(ctx.P) <= min(s["lb_min"] / (s["kt"] * 1.852 * 0.788 / 60) for s in tl["steps"]) + 1e-9

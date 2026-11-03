@@ -21,7 +21,12 @@ def golden(name):
 def context(name):
     from f19.planner import api
     ref, mission = golden(name)
-    return api.context(ref["spec"], mission)
+    return api.context(legacy_spec(ref["spec"]), mission)
+
+
+def legacy_spec(spec):
+    """The goldens were planned before 2026-11-03 (one nav_hold_kt for the whole flight, 700 ft cruise): plan their contexts so."""
+    return {**spec, "overrides": {"nav_hold_kt": 190.0, "cruise_ft": 700.0, **(spec.get("overrides") or {})}}
 
 
 def planned_tanks(points, i, bays):

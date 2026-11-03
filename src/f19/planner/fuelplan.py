@@ -71,6 +71,30 @@ def coldwar_credit(regimes, P):
     return min(0.9, regimes.lb_per_sample(f, a) / km_per_sample / e.lb_km)
 
 
+def hold_lb_min(reg, P, fuel, alt, load, kt):
+    """Burn (lb/min) of nav holding kt. At or below nav_ref_kt it is the measured nav_lb_min; above, that scaled by the fuel
+    model's lowest burn that reaches kt over its lowest burn that reaches nav_ref_kt (past the top speed: the highest burn)."""
+    ref = P["nav_ref_kt"]
+    if kt <= ref: return P["nav_lb_min"]
+    opts = reg.options(fuel, alt, load)
+    if not opts: return P["nav_lb_min"]
+    need = lambda v: min((s.lb_min for s in opts if s.kt >= v), default=max(s.lb_min for s in opts))
+    return P["nav_lb_min"] * need(kt) / need(ref)
+
+
+def max_hold_kt(P):
+    """The fastest speed the throttles hold level at cruise_ft and fuel_ref_lb, wings level."""
+    return int(max(s.kt for s in Regimes(P).options(P["fuel_ref_lb"], P["cruise_ft"])))
+
+
+def min_lb_km(P):
+    """A lower bound on lb per km of any step of a plan at cruise_ft: the model's least lb/km over every fuel weight, flaps and
+    throttle (and x burn_factor). For the feasibility bounds, which must never exceed what a plan burns."""
+    reg = Regimes(P)
+    best = min(s.lb_km for f in range(0, int(P["fuel_loaded_lb"]) + 1, 250) for s in reg.options(f, P["cruise_ft"]))
+    return best * P["burn_factor"]
+
+
 # ---------------------------------------------------------------- the timed route
 def dense(pts, P):
     """Flown points -> 1 km steps with heading, altitude, turn bank and bay attrs (fuel/time not yet)."""
@@ -100,28 +124,11 @@ def _turn(a, b, c):
     return math.degrees(math.acos(max(-1.0, min(1.0, float(u @ w) / nu / nw))))
 
 
-def threat_alt(threat, fixed, fixed_alt, P, step_km):
-    """Altitude per step: cruise_ft (fuel-optimal) unless a site would see the plane there (threat), then
-    threat_ft, from alt_lead_km before to alt_lead_km after; high gaps shorter than min_high_km stay low."""
-    n = len(threat); low = np.zeros(n, bool)
-    lead = int(round(P["alt_lead_km"] / step_km))
-    for k in np.flatnonzero(threat): low[max(0, k - lead):k + lead + 1] = True
-    gap = int(round(P["min_high_km"] / step_km)); k = 0
-    while k < n:
-        if not low[k]:
-            j = k
-            while j < n and not low[j]: j += 1
-            if k > 0 and j < n and j - k < gap: low[k:j] = True
-            k = j
-        else: k += 1
-    return np.where(fixed, fixed_alt, np.where(low, P["threat_ft"], P["cruise_ft"]))
-
-
 def integrate(world, radar, P, pts, bay_points=(), start_fuel=None, start_t=0.0, tanks_left=None):
-    """Walk the route in game time. Each step flies cruise_ft unless a site would see the plane there
-    (then threat_ft), picks its regime by cell side, and where a site would still see the plane (margin > -M)
-    at that setting but not at a slower one that holds level, the slower one wins (radar override, padded
-    PAD km each way). Returns dict(steps, fuel_land, t_end, overrides).
+    """Walk the route in game time. Every step flies cruise_ft (one altitude all flight; probes may set their own), picks its
+    regime by cell side (least lb/km in friendly cells, least lb/min in enemy cells), and where a site would still see the
+    plane (margin > -M) at that setting but not at a slower one that holds level, the slower one wins (radar override,
+    padded PAD km each way). Returns dict(steps, fuel_land, t_end, overrides).
 
     The walk starts with start_fuel lb of internal fuel (default fuel_loaded_lb: takeoff), at game time start_t
     (default 0) with tanks_left Extra Fuel tanks not yet transferred (default extra_fuel_bays); an in-flight route
@@ -147,13 +154,6 @@ def integrate(world, radar, P, pts, bay_points=(), start_fuel=None, start_t=0.0,
     alt = np.where(fixed, fixed_alt, P["cruise_ft"])
     roll = np.array([d["bank"] for d in D])
     for it in range(3):
-        # altitude: would a site see the plane at cruise_ft (at the speed it would fly there)?
-        hi = [reg.pick(bool(enemy[k]), fuel[k], P["cruise_ft"], load_of(D[k]["bank"])) for k in range(len(D))]
-        threat = radar.seen_count(X, Y, UX, UY, np.array([s.kt for s in hi], float), P["cruise_ft"], roll, bay) > 0
-        # fighters and the IL-76 can be anywhere: at this opponent level and above, low over ALL enemy ground (2026-10-22
-        # Elite: cruising at 700 ft, +13 EMV, an IL-76 saw the plane at 50-58 km and a MiG-31 at 30 km)
-        if world.opp >= P["low_in_enemy_from_opp"]: threat = threat | enemy
-        alt = threat_alt(threat, fixed, fixed_alt, P, STEP_KM)
         # settings at the current fuel estimate and altitude
         base = [reg.pick(bool(enemy[k]), fuel[k], alt[k], load_of(D[k]["bank"])) for k in range(len(D))]
         choice = list(base)
@@ -180,10 +180,14 @@ def integrate(world, radar, P, pts, bay_points=(), start_fuel=None, start_t=0.0,
                 if win:
                     s_ = min(win, key=lambda s: s.kt)
                     if s_.kt < choice[k].kt: choice[k] = s_; override[k] = True
-        # nav holds one airspeed with the throttle, whatever the plan's setting would give (2026-10-21 Katowice: 191 kt
-        # mean, 40 % for a quarter of the time when light; 221 game min flown vs 193 planned at the model's 50 % speeds)
+        # a profile that holds one airspeed (a time limit sets one): nav holds it with the throttle, whatever the plan's setting
+        # would give (2026-10-21 Katowice: 191 kt mean, 40 % for a quarter of the time when light), except where the radar
+        # override slowed the plane (2026-11-03). Without nav_hold_kt each step flies its own setting's speed (route.json speed_kt).
         if P.get("nav_hold_kt"):
-            choice = [c._replace(kt=int(P["nav_hold_kt"]), lb_min=P["nav_lb_min"]) for c in choice]
+            choice = [c if override[k] else
+                      c._replace(kt=int(P["nav_hold_kt"]),
+                                 lb_min=hold_lb_min(reg, P, fuel[k], alt[k], load_of(D[k]["bank"]), int(P["nav_hold_kt"])))
+                      for k, c in enumerate(choice)]
         # integrate
         t = np.zeros(len(D)); f = f0; tt = float(start_t); tanks = tanks0; transfers = []
         for k, d in enumerate(D):

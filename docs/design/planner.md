@@ -11,10 +11,13 @@ How src/f19/planner models radar, altitude and fuel from the game's own rules. M
   `pulse_cost_samples`. Cell terrain (mountain 0 / rough ×0.5 / sea ×1.5) comes from the formula; no LOS anywhere,
   probes included. EMV per point: altitude, speed, bank on arcs (`turn_bank_deg` 12, from the 2026-10-14 EMV 7 → 10),
   bay open 15 s before photo/launch points. Radar codes: mission files now carry `kind` (scripts/read_mission.py).
-- **Altitude per leg** (2026-10-19, user's rule): 700 ft (`cruise_ft`, fuel-optimal) wherever no site would see the
-  plane at 700 ft; 250 ft (`threat_ft`) where one would, from 6 km before (`alt_lead_km`), high gaps < 15 km stay low.
-  Legs are split at the changes and each route point carries `alt_ft` (nav holds the alt_ft of the point a leg ends at);
-  attack and runway legs aren't split and fly the lower height. Veteran EMV altitude term: 700 ft 13, 250 ft 4.
+- **One altitude, speed is the lever** (2026-11-03, user's rule; supersedes the 2026-10-19 "Altitude per leg": 700 ft safe /
+  250 ft near radar, `threat_ft`, `alt_lead_km`, `min_high_km`, `low_in_enemy_from_opp`, all removed): the whole flight is at
+  `cruise_ft` = 250 ft (low, as behind enemy lines). Altitude barely moves radar exposure; speed does (Doppler return grows
+  with speed). Per-step speed comes from the fuel model (below) and the autopilot follows each leg's `speed_kt`
+  (`Arbiter`, `FlyLeg.leg_speed`). `nav_hold_kt` is now None (a number holds one speed everywhere: a time limit sets one). Corner radius scales with the
+  fastest planned speed (`min_turn_radius_km` x speed / `turn_ref_kt`, 190), since nav's turn-rate cap is in deg/s.
+  Untested in flight: per-leg speed changes, and corners at 300+ kt. Takeoff still climbs to >= 450 ft.
 - **SA-14 cells** (bit 0x10) cost 30 samples/min by day, padded 4 km (fillets cut corners); `sa14_live` overrides.
 - **Fuel/speed** (planner/fuelplan.py): enemy cells least lb/min that holds level (50 % + flaps), elsewhere least
   lb/km (70 % clean); slower where that keeps a site under the margin. Integrated with fuel weight; landing reserve checked.

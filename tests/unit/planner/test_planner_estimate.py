@@ -6,9 +6,11 @@ from planner_golden import GOLDENS, context, golden, planned_tanks, pose_near
 
 def test_lb_per_km():
     from f19.planner import estimate as E, profiles
-    P = profiles.load()
+    P = profiles.load(overrides=dict(nav_hold_kt=190.0))
     assert abs(E.lb_per_km(P) - 62.1 / (190 * 1.852 * 0.788 / 60)) < 1e-12
     assert 13.4 < E.lb_per_km(P) < 13.5
+    # per-leg speeds (the default since 2026-11-03): the model's least lb/km, below what any nav-held speed burns
+    assert 0 < E.lb_per_km(profiles.load()) < E.lb_per_km(P)
 
 
 @pytest.mark.parametrize("name", GOLDENS)

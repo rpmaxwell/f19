@@ -1,7 +1,7 @@
 """Score-farming loiters on enemy ground no radar site can see (notes/planner_radar_prd.md R6.3, R9).
 
 Since 2026-10-21 any radar-quiet enemy ground qualifies, not just mountain cells: radar_quiet_mask() marks every
-1 km spot where no site of THIS mission sees the plane at any heading (margin < -loiter_radar_margin at threat_ft,
+1 km spot where no site of THIS mission sees the plane at any heading (margin < -loiter_radar_margin at cruise_ft,
 loiter speed and bank), outside SA-14 cells by day. In CE at Veteran that was ~47 % of enemy ground (62 cells),
 mostly flat, instead of the dozen mountain cells far from most routes. The racetrack keeps loiter_edge_km from
 visible ground and loiter_clear_km from walls; the report's alert simulation checks it against every pulse.
@@ -43,8 +43,7 @@ QUIET_PX_KM = 1.0
 
 def radar_quiet_mask(world, radar, P, kt=None):
     """Bool grid (1 km px, rows = y): enemy ground where NO site of this mission sees the plane at any heading -
-    max margin over 8 headings and all sites < -loiter_radar_margin at threat_ft (where nav flies whenever a site
-    could see it), loiter speed and loiter bank - and, by day, not an SA-14 cell. Mountain cells come out quiet by
+    max margin over 8 headings and all sites < -loiter_radar_margin at cruise_ft (the one flight altitude), loiter speed and loiter bank - and, by day, not an SA-14 cell. Mountain cells come out quiet by
     themselves (return 0); flat and rough ground is quiet away from the sites' reach for that aspect."""
     n = int(world.size / (QUIET_PX_KM * K))
     c = (np.arange(n) + 0.5) * QUIET_PX_KM * K
@@ -55,7 +54,7 @@ def radar_quiet_mask(world, radar, P, kt=None):
     kt = kt or P["cruise_kt"]
     for hd in range(0, 360, 45):
         u = (math.sin(math.radians(hd)), -math.cos(math.radians(hd)))
-        m = radar.margins(xs, ys, u[0], u[1], kt, P["threat_ft"], P["loiter_bank_deg"])
+        m = radar.margins(xs, ys, u[0], u[1], kt, P["cruise_ft"], P["loiter_bank_deg"])
         if len(m): worst[enemy] = np.maximum(worst[enemy], m.max(0))
     return enemy & (worst < -P["loiter_radar_margin"])
 

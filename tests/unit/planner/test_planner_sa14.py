@@ -198,3 +198,19 @@ def test_elite_carlsbad_plan_fails_loudly(egame):
     assert [t["role"] for t, _ in res.planner.skipped] == ["secondary"]
     assert any("SA-14 cell" in e for e in res.best["errors"])
     assert "NO ROUTE KEEPS" in res.report and "PREDICTED SA-14 launch" in res.report
+
+
+# ------------------------------------------------------------------------------------------------ carrier landing
+def test_carrier_landing_piece_and_wire_side(egame):
+    """A carrier landing (spec landing = {x, y, carrier}) is flagged on its route points, and on auto the planner only
+    approaches from the takeoff-direction side (CE takes off north, so the fix is south: "S"); the other is the fallback."""
+    from f19.core.types import Route
+    pl = planner("veteran")
+    pl.spec = {**pl.spec, "landing": dict(x=9000, y=9000, label="Carrier", carrier=True), "approach": "auto"}
+    assert pl.landing_sides() == ["S"] and pl.landing_sides(other=True) == ["N"]
+    pts = pl.landing("S")["pts"]
+    assert pts[-1][2] == {"kind": "landing", "carrier": True} and "carrier" not in pts[0][2]
+    pl.spec = {**pl.spec, "landing": "Leck" if "Leck" in pl.W.airbases else next(iter(pl.W.airbases))}
+    assert pl.landing_sides() == ["N", "S"]
+    assert "carrier" not in pl.landing("N")["pts"][-1][2]
+    assert Route.from_route_json({"points": [dict(x=1, y=2, label="Landing", kind="landing", carrier=True)]}).points[0].carrier is True

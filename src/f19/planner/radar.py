@@ -66,7 +66,7 @@ class RadarModel:
         """(sites, *points) array of s + EMV - 100 (> 0: seen on a pulse)."""
         x, y, ux, uy = np.broadcast_arrays(*(np.asarray(v, float) for v in (x, y, ux, uy)))
         if kt is None: kt = self.kt_default(x, y) if self.kt_default else self.P["cruise_kt"]
-        if alt is None: alt = self.P["threat_ft"]       # where a site could see the plane, it flies threat_ft
+        if alt is None: alt = self.P["cruise_ft"]       # one altitude all flight
         kt = np.broadcast_to(np.asarray(kt, float), x.shape); alt = np.broadcast_to(np.asarray(alt, float), x.shape)
         e = self.emv(alt, kt, roll, bay, ecm)
         h = hdg65536(ux, uy)
