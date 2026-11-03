@@ -311,6 +311,117 @@ class FlapsRule:
         return ""
 
 
+# ----------------------------------------------------------------------------------------------- sink guard
+class SinkGuard:
+    """Low-altitude sink recovery (2026-11-03). The 2026-11-02 Kolobrzeg flight sank 149 -> 0 ft in 4 s (vs -16 -> -73 ft/s, pitch +7 -> -5 deg,
+    over flat sea) while the altitude hold sent one 0.6 s "UP!" tap (~+3 deg) per ~1.5 s, and the same hold had let it sag 277 -> 44 ft an
+    hour earlier. The hold's guards are too weak and too slow for a steep sink, so this takes the pitch over:
+
+      trigger   (vs < -MIN_SINK and alt < ALT_MAX and alt / -vs < TTI_S)  or  (alt < LOW_ALT and vs < -LOW_SINK)
+      recover   pitch is a position control, so aim at ONE goal pitch = trim + RECOVER_VS / (VS_PER_DEG_KT x kt), trim = pitch - vs / gain,
+                capped; re-aimed only once the pitch has been still for SETTLE_S (vs lags the pitch it caused by ~1.5 s: re-aiming from a
+                lagging vs overshot to +14 deg / +40 ft/s in the model); tap NOSE_UP toward it, sized by the measured rate of the last tap
+      boost     when one sensitivity-1 tap cannot reach the goal, Ins once to level 2 (BOOST_TO): the same tap moves the nose ~2.5x as far
+                (eject.py: pitch gain 17 vs 6 at level 1, live 2026-10-29). Never level 3 (it crashed a flight 2026-10-14): a reading of 3
+                gets no pitch taps, only Ins back round to 1
+      exit      vs >= EXIT_VS and alt >= EXIT_ALT after HOLD_S; then, if the guard raised the sensitivity, Ins back to 1 (the pitch stays put
+                while it does), then the loops and the phases carry on. While the guard owns the stick the heading hold, altitude hold,
+                speed hold and the sensitivity fix are all off (at level 2 a held roll key is ~4x as fast).
+    Only in PHASES, and in attack / strafe only when the phase flies by vertical speed or pitch itself (Command.vs_target / pitch_ctl /
+    pitch_deg): takeoff, landing and the hand-over never see it. UNTESTED live: the level-2 tap size (up_rate[2] starts at a cautious 2.5x
+    and learns from the taps), and the trigger thresholds against real attack runs. Altitude is MSL (the guard has no ground height), so over
+    high ground it fires later than it should: TerrainEscape is still what avoids mountains."""
+    PHASES = ("route", "attack", "strafe")
+    TTI_S, MIN_SINK, ALT_MAX, LOW_ALT, LOW_SINK = 7.0, 8.0, 400, 50, 4.0
+    EXIT_VS, EXIT_ALT, HOLD_S = 4.0, 60, 1.0
+    RECOVER_VS = 10.0                                  # ft/s: the climb the goal pitch is aimed at
+    PITCH_CAP, PITCH_CAP_SLOW, SLOW_KT = 14.0, 9.0, 140
+    P_DEAD, P_GAP, EVAL_S, SETTLE_S = 0.5, 0.35, 0.9, 2.0
+    UP_RATE0 = {1: AltitudeHold.UP_DEG_PER_S, 2: 2.5 * AltitudeHold.UP_DEG_PER_S}   # deg of pitch per s of nose-up key, by sensitivity level
+    HOLD_MIN, HOLD_MAX = 0.1, {1: 0.6, 2: 0.35}
+    BOOST, BOOST_TO, RAISE_ERR, INS_GAP, INS_MAX = True, 2, 1.0, 0.6, 3
+    VS_WINDOW_S, VS_SPAN_S, VS_MAX_SPAN_S = 1.5, 0.4, 3.0       # the window is the hold's: a blocking tap + a read can leave one sample in 1 s
+
+    def __init__(self):
+        self.state, self.hist, self.last_vs = "off", [], None
+        self.up_rate = dict(self.UP_RATE0)
+        self.vs = None
+        self._reset()
+
+    def _reset(self):
+        self.t0 = self.eval_t = self.last_tap = self.last_ins = -1e9
+        self.goal, self.last, self.raised, self.ins_n = None, None, False, 0
+
+    @property
+    def active(self): return self.state != "off"
+
+    def _vs(self, now, alt, ts):
+        self.hist.append((now, alt))
+        while len(self.hist) > 2 and self.hist[1][0] <= now - self.VS_WINDOW_S: self.hist.pop(0)   # the window, plus the sample before it when a tap + read made a gap
+        span = self.hist[-1][0] - self.hist[0][0]
+        self.vs = (self.hist[-1][1] - self.hist[0][1]) / span / ts if len(self.hist) >= 2 and self.VS_SPAN_S <= span <= self.VS_MAX_SPAN_S else None
+        return self.vs
+
+    def _ins(self, controls, clock, now):
+        controls.tap("ins", TAP); self.last_ins = clock.now(); self.ins_n += 1
+
+    def step(self, controls, clock, now, state, cmd, phase, ts, airborne):
+        """-> (active, press, events). active: the guard owns the keys this tick (the caller skips every other loop)."""
+        alt, sens, events, press = state.alt_ft, state.sensitivity, [], ""
+        vs = self._vs(now, alt, ts)
+        if vs is not None: self.last_vs = vs
+        eligible = airborne and phase in self.PHASES and vs is not None and (
+            phase == "route" or (cmd.vs_target is None and not cmd.pitch_ctl and cmd.pitch_deg is None))
+        if self.state == "off":
+            if not eligible: return False, press, events
+            tti = alt / -vs if vs < 0 else float("inf")
+            if not ((vs < -self.MIN_SINK and alt < self.ALT_MAX and tti < self.TTI_S) or (alt < self.LOW_ALT and vs < -self.LOW_SINK)):
+                return False, press, events
+            self._reset(); self.state, self.t0 = "recover", now
+            events.append(f"SINK GUARD: {alt} ft, vs {vs:+.0f} ft/s, {tti:.1f} s to the ground, pitch {state.att.pitch:+.1f}, sens {sens} - pulling up")
+        if self.state == "recover":
+            left = phase not in self.PHASES                                    # the phase ended under us: hand back
+            if left or (now - self.t0 >= self.HOLD_S / ts and vs is not None and vs >= self.EXIT_VS and alt >= self.EXIT_ALT):
+                events.append(f"SINK GUARD: clear at {alt} ft, vs {0 if vs is None else vs:+.0f} ft/s, pitch {state.att.pitch:+.1f}"
+                              + (", sensitivity back to 1" if self.raised and sens != 1 else ""))
+                self.state = "restore" if self.raised and sens != 1 else "off"
+            else:
+                press = self._pitch(controls, clock, now, state, vs if vs is not None else self.last_vs, ts, events)
+                return True, press, events
+        if self.state == "restore":
+            if sens in (None, 1) or self.ins_n > 8: self.state = "off"; return False, press, events
+            if clock.now() - self.last_ins >= self.INS_GAP / ts: self._ins(controls, clock, now); press = "SINK GUARD: Ins"
+            return True, press, events
+        return False, press, events
+
+    def _pitch(self, controls, clock, now, state, vs, ts, events):
+        pitch, kt, sens, press = state.att.pitch, max(60.0, state.speed_kt), state.sensitivity, ""
+        if self.last is not None:                                              # what the last tap did -> that level's rate
+            p0, hold, lvl = self.last; self.last = None
+            if hold >= 0.15 and lvl == sens and pitch > p0:
+                base = self.UP_RATE0[lvl]; self.up_rate[lvl] = max(0.5 * base, min(2.0 * base, 0.5 * self.up_rate[lvl] + 0.5 * (pitch - p0) / hold))
+        if sens not in self.up_rate:                                           # level 3 / unknown: no pitch taps, round to 1
+            if sens is not None and clock.now() - self.last_ins >= self.INS_GAP / ts:
+                self._ins(controls, clock, now); return "SINK GUARD: Ins (level 3)"
+            return press
+        if vs is None: return press                                            # no sink estimate yet (a gap in the reads): next tick
+        cap = self.PITCH_CAP if kt >= self.SLOW_KT else self.PITCH_CAP_SLOW
+        # the goal is the pitch that gives vs = RECOVER_VS: trim (the pitch for vs 0, from the pitch and the sink) + RECOVER_VS / gain. vs lags
+        # the pitch it caused, so the trim is only re-read once the pitch has been still for SETTLE_S (as AltitudeHold.pitch_step does)
+        if self.goal is None or (now - self.last_tap >= self.SETTLE_S / ts and now - self.eval_t >= self.EVAL_S / ts):
+            gain = AltitudeHold.VS_PER_DEG_KT * kt
+            self.goal = min(cap, pitch - vs / gain + self.RECOVER_VS / gain); self.eval_t = now
+        err = self.goal - pitch
+        expect = 0.0
+        if err > self.P_DEAD and now - self.last_tap >= self.P_GAP / ts:
+            hold = max(self.HOLD_MIN, min(self.HOLD_MAX[sens], err / self.up_rate[sens]))
+            controls.tap(NOSE_UP, hold); self.last_tap = clock.now(); self.last = (pitch, hold, sens)
+            expect = hold * self.up_rate[sens]; press = f"SINK GUARD pitch {err:+.1f} s{sens}"
+        if self.BOOST and sens == 1 and self.ins_n < self.INS_MAX and err - expect > self.RAISE_ERR and clock.now() - self.last_ins >= self.INS_GAP / ts:
+            self._ins(controls, clock, now); self.raised = True; press = (press + " + Ins").strip()
+        return press
+
+
 # --------------------------------------------------------------------------------------------- sensitivity fix
 class SensitivityFix:
     """Keyboard sensitivity must be level 1 (all tuning assumes it; level 3 crashed the plane 2026-10-14). If it
@@ -337,6 +448,7 @@ class Loops:
         self.sens = SensitivityFix()
         self.heading = HeadingHold()
         self.altitude = AltitudeHold(alt_file)
+        self.guard = SinkGuard()
         self.flaps = FlapsRule()
         self.speed = speed if speed is not None else SpeedHold()
         self.climbed = False
@@ -360,10 +472,18 @@ class Loops:
         rep.airborne = airborne = self.airborne(state)
         rep.sens = sens = state.sensitivity
         rep.sens_ok = sens_ok = sens == 1
+        rep.ts = ts = state.ts
+        # the sink guard owns the stick (and the sensitivity key) while it recovers: nothing else presses a key that tick
+        g_on, g_press, g_events = self.guard.step(controls, self.clock, now, state, cmd, phase, ts, airborne)
+        rep.events.extend(g_events)
+        if g_on:
+            self.heading.let_go(controls)
+            rep.press, rep.vs, rep.sens_ok = g_press, self.guard.vs, True
+            rep.hold_alt = AltitudeHold.hold_target(cmd, self.modes.alt)
+            return rep
         if not sens_ok and (m.hdg or m.alt is not None):
             self.heading.let_go(controls)
             rep.sens_tap = self.sens.step(controls, self.clock, now, sens)
-        rep.ts = ts = state.ts
         bank = state.att.roll if m.auto else None
         if m.hdg:
             rep.rate, rep.rate_cmd, rep.roll_evt = self.heading.step(controls, now, state, cmd, turn, ts, bank, airborne, sens_ok)

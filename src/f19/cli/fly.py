@@ -1,7 +1,7 @@
 """f19 fly: the autopilot on the pilot layers (WP-7a). scripts/nav.py is a shim for this module (WP-7d).
 
   python -m f19.cli.fly --route ROUTE [--auto] [--memlog] [--alt FT] [--hdg] [--attack-now ROLE] [--land-now]
-                        [--done ROLES] [--strafe RECORDS|nearest] [--missile-watch act|observe|off] [--plain]
+                        [--done ROLES] [--strafe RECORDS|nearest] [--missile-watch act|cm|observe|off] [--plain]
       LIVE: connects to the running game and SENDS KEYS. Only for a flight the user asked for, while they watch.
 
   python -m f19.cli.fly ... --no-keys
@@ -375,7 +375,7 @@ def parser():
     ap.add_argument("--land-now", action="store_true", help="--auto: start the landing phase at once")
     ap.add_argument("--done", default="", help="--auto: roles already attacked, comma-separated")
     ap.add_argument("--strafe", help="gun attack on radar sites now: record numbers, comma-separated, or 'nearest'")
-    ap.add_argument("--missile-watch", choices=("act", "observe", "off"), help="enemy-missile evasion (default act at Elite)")
+    ap.add_argument("--missile-watch", choices=("act", "cm", "observe", "off"), help="enemy-missile evasion (default: act at Elite, cm = countermeasure keys only at Veteran, observe below)")
     ap.add_argument("--director", action="store_true", help="replan with the FlightDirector after deviations (WP-7c; needs --route)")
     ap.add_argument("--allow-eject", dest="allow_eject", action="store_true", default=True,
                     help="(default, kept for old command lines) the director may eject (Shift+F10) when it decides to bail out; "

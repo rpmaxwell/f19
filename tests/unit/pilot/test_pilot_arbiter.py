@@ -32,11 +32,13 @@ from f19.pilot.runner import Reads
 
 # digests recorded 2026-10-30 from the current code with its defaults (the stack the 10-30 flights flew: the attack prep loop, photo
 # confirmation and pull-up, the landing changes); before that the arbiter agreed with nav's old merge tick by tick
+# 2026-11-03: 1792609731-None, 1792546698-None and 1792609731-150 re-recorded for FighterWatch._pick (the safe heading with the least turn, not the one nearest
+# the route: different headings in the replayed evasions, and the event text) and the startup line "missile watch: cm (opp 2)" (Veteran now presses CM keys).
 GOLD = {
-'1792609731-None': 'de06d3cee03e60ba',
-    '1792546698-None': '24fee4ce32c89d72',
+'1792609731-None': '79c73db81252fafc',
+    '1792546698-None': '769eff7f693225d3',
     '1792715432-None': '742220200954daf5',
-    '1792609731-150': '2153dd6842da01a8',
+    '1792609731-150': '80702eaa0de43f71',
     'synthetic-auto': 'fafae670fa40d831',
     'synthetic-strafe': '4372e5e4f7a62fb9',
     'synthetic-handover': '0ccc17f84ed0097e',

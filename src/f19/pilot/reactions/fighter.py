@@ -46,6 +46,13 @@ class FighterWatch:
     EVADE_ALT_FT, KEEP_MARGIN = 250, 3.0
     COVER_KM, COVER_INSET_KM = 45.0, 4.0
     NET_ALERT, CLOSE_KM = 0xC0, 12.0
+    # 2026-11-03 (Kolobrzeg, Veteran: the first fighter launch + hit in the logs): a MiG-25 held alert 64 from 15.7 km and the evasion waited for 128
+    # (15 s, two more seen pulses), then flew a 205 deg turn to the safe heading nearest the ROUTE while a heading 25 deg away was safe, and the
+    # fighter reached its launch window (alert > 0xC0, 4-8 km) first. So: (a) a fighter that has already seen us (alert > 0) and would see us again
+    # starts the evasion inside EARLY_KM; (b) the safe heading is chosen by turn time first, the goal's pull shrinking as the fighter closes.
+    EARLY_KM = 20.0
+    TURN_W_FAR, TURN_W_NEAR, TURN_W_FAR_KM, TURN_W_NEAR_KM = 2.0, 0.25, 25.0, 10.0   # weight of |heading - goal| against |heading - nose| (deg per deg)
+    REVERSAL_PEN_PER_BANK, REVERSAL_PEN_MAX = 2.0, 40.0                              # deg-equivalent: turning against the bank the plane is holding
 
     def __init__(self, terrain_type=None, clutter=None, descend_first=True, legacy=False):
         """terrain_type(x, y) -> 0 mountain .. 3 sea; clutter(x, y) -> territory grid byte (radar clutter).
@@ -65,7 +72,7 @@ class FighterWatch:
         gain = 16 * opp + 32
         for d, a in sorted(threats, key=lambda t: t[0]):
             m = self._margin(a, p, s.heading, s.speed_kt, s.alt_ft, opp, s.att.roll)
-            if m >= -M and (d < self.CLOSE_KM or a["alert"] + gain > self.NET_ALERT - gain):
+            if m >= -M and (d < self.CLOSE_KM or a["alert"] + gain > self.NET_ALERT - gain or (a["alert"] > 0 and d < self.EARLY_KM)):
                 return f"{a['name']} {d:.0f}km margin {m:+.0f} alert {a['alert']}"
         return None
 
@@ -161,7 +168,7 @@ class FighterWatch:
         if prev is not None and (prev < -M or (not safe and prev <= best_m + self.KEEP_MARGIN)):
             want, why = self.want, self.mode or "keeping"                     # no flip-flopping while it still works
         elif cur < -M: want, why = hdg, "holding (safe)"
-        elif safe: want = min(safe, key=lambda h: abs(wrap(h - goal))); why = "to cover" if cover else "safe heading nearest the route"
+        elif safe: want = self._pick(safe, hdg, goal, min(d for d, _ in threats), s.att.roll); why = "to cover" if cover else "safe heading, quickest turn"
         else: want = min(fan, key=lambda hm: hm[1])[0]; why = "least seen"
         if inside and self.tt is not None:                       # in a mountain cell: just stay in it
             cx, cy = int(p[0]) >> 11, int(p[1]) >> 11
@@ -175,6 +182,18 @@ class FighterWatch:
                       f"{worst(want):+.0f}")
         self.state, self.mode, self.want = "evade", mode, want
         return self._ov(), ev
+
+    def _pick(self, safe, hdg, goal, near_km, roll):
+        """The safe heading with the least turn, the goal's pull (cover / route) weighted by how far the nearest threat still is: a fighter closes
+        at 1.6-2x our speed and the plane turns at 2-3 deg/s, so a 200 deg turn to a heading 30 deg from the route cannot finish before it arrives.
+        A heading against the bank the plane is holding pays a reversal penalty (the roll has to come out first: 12 s lost on 2026-11-02)."""
+        f = max(0.0, min(1.0, (near_km - self.TURN_W_NEAR_KM) / (self.TURN_W_FAR_KM - self.TURN_W_NEAR_KM)))
+        w = self.TURN_W_NEAR + (self.TURN_W_FAR - self.TURN_W_NEAR) * f
+        pen = min(self.REVERSAL_PEN_MAX, self.REVERSAL_PEN_PER_BANK * abs(roll))
+        def cost(h):
+            turn = wrap(h - hdg)
+            return abs(turn) + w * abs(wrap(h - goal)) + (pen if turn * roll < 0 else 0.0)
+        return min(safe, key=cost)
 
     def _ov(self):
         if self.state == "low": return dict(fighter="low", alt=self.EVADE_ALT_FT)

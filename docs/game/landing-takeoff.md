@@ -232,3 +232,56 @@ too). Open: the post-go-around hand-back is still not flown by anything - a plan
   next connected the data segment was gone (END running). No key to start the debrief was needed or sent. **Untested:** the whole wait live, whether
   the game reaches END.EXE by itself after a *landing* (it may want a key at the "landed" screen - then the wait times out at 180 s and says so), and
   that the 2 s scan does not disturb the game.
+
+## En-route sink crash 2026-11-02 and the SinkGuard (CE, Kolobrzeg; difficulty not recorded; nav 1793673033 / memlog 1793673062; guard written 2026-11-03, NOT flown)
+
+How established: nav CSV + events + memlog attitude of the last 60 s, `pilot/loops.py` and `pilot/arbiter.py` read against it, and the plan's `terrain.npz`
+(ground height 0 under the crash: flat sea, not a ridge). Phase `route`, leg 4 of a replanned route, after an AA-6 hit (damage bits 0x86, throttle cap 80 %).
+- **What happened:** a terrain-escape turn (3 deg/s, bank -20) at 112-149 ft, 40-50 % throttle, 177-224 kt. From 1405.4 s (148 ft, vs +3, pitch +6.9) the vs went
+  -16, -26, -35, -47, -73 ft/s and the pitch +6.9 -> +1.9 -> -4.9 while the speed rose 177 -> 199 kt: a dive, into the sea at 1409 s. The altitude hold sent three
+  "UP!" taps (0.6 s each, >= 0.8 s apart; a tap blocks the loop, so ~1.4-1.8 s between them) and the pitch still fell. TerrainEscape had stopped at 80 ft
+  (`alt > 100` gate in the arbiter), so nothing else was flying the plane.
+- **The same flight had two near misses first:** t=1305 s, 28 ft (306 ft at 1280 s, right after the AA-6 hit and a missile evasion; caught by UP! + thr+), and
+  1361-1370 s, 277 -> 43 ft at -17 .. -29 ft/s after a fighter evasion that asked for 250 ft. Three sags to under 50 ft in 100 s: the altitude hold cannot
+  hold this (damaged) plane through evasions, so the crash was not a one-off. `fly --replay --dry-run` of the memlog with the guard fires 4 times (132 ft / -41,
+  133 ft / -25, 157 ft / -24, and 41 ft / -46 at the end; the memlog's ~1-2 s snapshots are too coarse to show the earlier 1406.6 s trigger).
+- **Not established:** why the pitch fell in spite of the taps (missile damage to the controls, the escape's bank at low speed, or the taps' size); the leg's hold
+  altitude (the replanned route was not saved, only the original `route.json`).
+- **Fix (pilot/loops.py `SinkGuard`, `Loops.guard`):** in phase route (and attack / strafe unless the phase flies by vs / pitch itself) it takes over when
+  `vs < -8 ft/s, alt < 400 ft and alt/-vs < 7 s`, or `alt < 50 ft and vs < -4`: heading hold, altitude hold, speed hold and the sensitivity fix all stand
+  down, the roll key is released, and it taps NOSE_UP toward one goal pitch (trim + 10 ft/s / (0.026 x kt), trim = pitch - vs/gain, capped 14 deg, 9 deg
+  below 140 kt). It never runs in takeoff, landing, landed or hand-over, so the landing sequence is untouched. TerrainEscape now runs down to 30 ft
+  (`arbiter.ESCAPE_MIN_ALT`).
+- **Keyboard sensitivity as a booster:** when one level-1 tap (<= 0.6 s, ~+3.4 deg) cannot reach the goal the guard presses Ins once (level 2: the same tap
+  moves the nose further; eject.py measured pitch gain 17 vs 6 deg/s per s at level 2 vs the level-1 guess, live 2026-10-29, so the guard assumes 2.5x and learns
+  from each tap, clamped 0.5x-2x). Level 3 is never used (it crashed a flight 2026-10-14): a reading of 3 gets no pitch taps, only Ins round to 1. After the
+  recovery the guard presses Ins back to 1 (2 -> 3 -> 1; the pitch stays put meanwhile), then hands back. While the sensitivity is not 1 the arbiter's phases
+  wait (existing rule), so an attack can stall for the ~3 s of the recovery.
+- **Tests:** `tests/unit/pilot/test_sink_guard.py` flies the 1406.6 s and 1407.9 s states in a crude closed loop (pitch = position control, vs lags 1.5 s,
+  Ins cycles the level): without the guard the 80-100 ft / -35 ft/s case hits the sea; with it the 124 ft / -21 ft/s case bottoms at ~90 ft and the sensitivity
+  ends at 1. The level-2 gain in that model is the assumption above, so these show the logic, not live margins. The loop digests for the replays that really sank
+  (1792609731 at 170 ft / -27 ft/s; 1792715432 at 83 ft / -13 ft/s at 133 kt) were re-recorded; every other digest is unchanged.
+- **Untested / known gaps:** live: the level-2 tap size, whether Ins is reliable at that moment, the trigger thresholds against real attack runs and
+  against the fighter evasion's deliberate descents. The altitude is MSL: over high ground the guard fires later than it should (TerrainEscape is what avoids
+  mountains). No roll levelling and no extra throttle in the recovery. `tests/unit/memory/test_mission_gen.py[northcape]` fails with or without this change.
+
+## Carriers: takeoff, landing and the arrestor wire (2026-11-03; code written, NOT flown)
+
+How established: EGAME disassembly (`research/analysis/egame_re/egame_all.asm` 0x4144-0x42e4 and 0x2a49), the logged USS Kennedy takeoff (nav 1792034377: alt 128, 0 kt, brakes on at the
+start, 173 kt / 155 ft five seconds after release), the user's account of the carrier start. Difficulty: nothing here depends on it except the Realistic/Easy box and sink numbers above.
+- **Deck altitude reads 128 ft** (ds:94EC / ds:46E0 == 0x80), not 0. Every height in Takeoff and Landing is now `alt_ft - 128` on a carrier (`rules.flight.CARRIER_DECK_FT`, `on_carrier_deck`).
+- **Start:** the plane stands on the deck with the **brakes on**. User-given order (the catapult): throttle 100, flaps down, THEN brakes off. `Takeoff(carrier=True)` does exactly that, waiting for the
+  throttle to read 100 (8 s cap). Same N/S orientation as an airstrip; heading +5.6 deg on a carrier (see above).
+- **The arrestor wire exists** (EGAME 0x41a2, in the per-frame ground-level code): it fires when the altitude is exactly the deck (46E0 == 0x80), kt > 80, the plane is **16-20 units short of the carrier
+  record in the takeoff direction** (`dir * (planeY - baseY)` in 16..20 with dir = +1 for PG/CE (y grows southward, heading 0), -1 for LB/NC) and the heading is within 45 deg of the takeoff direction
+  (so landing the way you took off). The effect (0x2a49): **velocity ds:7F94 and ds:46F2 are set to 0 at once** - an instant stop - and the sound/message 0x16 plays. Wire geometry in
+  `rules.flight.carrier_wire_catches`.
+- **Not known:** the window is only 4-5 units (~75 m) wide while a frame moves the plane ~14 units at 135 kt if one frame is the "3.2 game s" step, so the wire may be missed by the frame stepping. The autopilot
+  therefore does not depend on it: the brakes must stop the plane inside the box (box W 8, L 30 units: 0.94 km long; rollout from 135 kt is ~0.6-0.7 km to 50 kt), and a plane still above 50 kt off the end crashes (code 1).
+- **Planner:** a carrier landing (`plan.json` landing = `{x, y, label, carrier: true}`; `f19.planner.new_plan` writes it when the landing record's flags & 0x200 - the old CLI passed the unnamed record's
+  empty place name and failed with "unknown airbase") puts the approach on the takeoff-direction side (CE/PG fix south, LB/NC fix north) so the wire can catch; if that approach cannot be routed it
+  falls back to the other side with a report note. Route points of the takeoff and landing carry `carrier: true` (route.json, `RoutePoint.carrier`); the pilot reads them. Severomorsk (NC, USS Kennedy 52 km
+  from the north edge) cannot route the north fix (32 km straight-in + the turn) and plans the south approach: **there the wire cannot catch.**
+- **Landing numbers (`Landing.CARRIER`, guesses):** aim 17 units short of the record (13 units = 0.2 km past the box start, at the wire window), 130 kt, go-around when 14 units past the aim and still above
+  20 ft, 6 units off the centreline below 80 ft, predicted-short margin 0.08 km. The sink limit on a carrier is double (256) so a firm touchdown survives; the box is the problem, not the sink.
+- **Untested:** all of it in the air - the takeoff order, whether the brakes flag reads set at the start, whether 0.2 km past the start leaves room to stop, whether the wire catches at all, Easy/Realistic differences.

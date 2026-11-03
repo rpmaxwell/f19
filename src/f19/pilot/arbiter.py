@@ -46,6 +46,7 @@ PRIORITY = {"fly_leg": 0, "fuel_transfer": 5, "takeoff": 10, "attack": 20, "gun_
             "fighter": 40, "missile": 50, "terrain_escape": 60}
 MISSILE_FIELDS = ("heading", "rate_cap", "bank_max", "alt_min", "missile")   # what nav took from MissileWatch's dict
 FLYING = ("route", "attack", "strafe")
+ESCAPE_MIN_ALT = 30      # TerrainEscape keeps running down to here (it stopped at 100 ft on 2026-11-02, mid-sink, 4 s before the crash)
 MAX = "max"
 
 
@@ -81,7 +82,7 @@ class Arbiter:
 
     modes: loops.Modes (auto, strafe, hdg, alt). speed: the speed hold (target, guarding). attacks: FlyLeg.attacks()
     ({role: dict(mode, T, record, launch_km, photo_km)}). strafe: target records for GunAttack. fuel / fighter /
-    escape: reaction instances or None. missile_mode: nav --missile-watch (None = act at Elite, observe below; "off");
+    escape: reaction instances or None. missile_mode: nav --missile-watch (None = act at Elite, cm at Veteran, observe below; "off");
     missile_factory(mode) -> MissileWatch; cmkeys: CmKeys. reads: memory access for the behaviors (see Reads)."""
 
     def __init__(self, fly_leg, modes, *, speed, reads=None, cruise_kt=190.0, cruise_ft=450.0, attacks=None,
@@ -220,7 +221,7 @@ class Arbiter:
             self.msnap = msnap
             if msnap is not None:
                 if self.mwatch is None:
-                    mmode = self.missile_mode or ("act" if msnap["world"]["opp"] >= 3 else "observe")
+                    mmode = self.missile_mode or self.default_missile_mode(msnap["world"]["opp"])
                     self.mwatch = self.missile_factory(mmode)
                     events.append(f"missile watch: {mmode} (opp {msnap['world']['opp']})")
                 mw, ck_ = self.mwatch, self.cmkeys
@@ -229,7 +230,7 @@ class Arbiter:
                 a, ck = ck_.step(msnap, now); acts.extend(a)
                 if ck: events.append(ck); m_key = ck.split(" ")[0]
                 if ck_.failed: mw.block(ck_.failed); ck_.failed = None   # the key never took: plan without it
-                if mw.mode == "act":
+                if mw.mode in ("act", "cm"):
                     if mc.cm:
                         a, ck = ck_.request(mc.cm, msnap, now); acts.extend(a); events.append(ck); m_key = CM_KEYS[mc.cm]
                     if mc.jam_on:
@@ -242,7 +243,7 @@ class Arbiter:
                     ov = ov.merged(Command(**{k: getattr(mc, k) for k in MISSILE_FIELDS})); want = mc.heading
                     behavior = "missile"
                     req["missile"] = MAX if mc.survival else mc.speed_kt
-        if self.escape is not None and self.phase in FLYING and alt > 100 and (m.hdg or m.alt is not None):
+        if self.escape is not None and self.phase in FLYING and alt > ESCAPE_MIN_ALT and (m.hdg or m.alt is not None):
             ctx.want = want
             ec = self.escape.step(state, ctx); events.extend(ec.events)
             if ec.heading is not None:
@@ -256,6 +257,12 @@ class Arbiter:
         return Decision(cmd, dataclasses.replace(ov, actions=(), events=()), want, route_want, self.phase, behavior,
                         events, tuple(key_ups), dec["handover"], dec["exit"], m_key,
                         None if self.msnap is None else len(self.msnap["missiles"]), self.takeoff_active)
+
+    @staticmethod
+    def default_missile_mode(opp):
+        """Elite acts fully; Veteran presses the flare / chaff / decoy key only (2026-11-02: the first Veteran fighter launch, an AA-6 at 5.3 km, hit a
+        plane with 12 flares in stock because the watch only observed); below that it observes."""
+        return "act" if opp >= 3 else "cm" if opp >= 2 else "observe"
 
     def _speed(self, req, tgt, kt_out, acts, ran):
         """ran: the reaction layers ran this tick (nav restored a saved speed only inside their blocks: in route /

@@ -246,3 +246,43 @@ Older flights whose memory layout does not read are excluded (8 of 41). The coun
   **33.0 % Veteran, 41.4 % Elite**; both 8.2 % / 14.4 %. Checked against a simulation of the rule; the first hit of each of the three damaged Elite flights set the bay in 1, the leak in 2.
 - **Leak cost:** extra burn is `count` lb per 4 game s, `count = 2 + (opp+1) x hits`: **15 x count lb per game minute** (75 after one Veteran hit, 90 after one Elite hit, vs ~62 planned).
 - **Untested / open:** how much of the fighter rate depends on route (altitude, enemy-cell time, mission type) is not separable with 7 flights; the post-reaction hit rate is unmeasured; Veteran fighter behaviour is unmeasured (none launched).
+
+## First Veteran fighter launch and hit, 2026-11-02 (CE, Veteran (opp 2), Kolobrzeg photo run; nav 1793673033 / memlog 1793673062; analysis 2026-11-03, no code changed)
+
+Supersedes "at Veteran there is no hit and no fighter launch in the logs" above (that counted 21 flights, 1878 min). How established: nav CSV + events, memlog
+aircraft/stores per snapshot, `FighterWatch._margin` re-run on the snapshots at 1233.6 / 1248.7 / 1261.9 s (headings 0-345 at bank 25, 165 kt), missile.py / arbiter.py read.
+- **Chain:** the photo run passed ~15 km from two MiG-25 (pulse radar, ~1700 ft, one at 12 km off our left beam) and a MiG-31. MiG-25 #8 alert 64 at 1233 s (15.7 km),
+  128 at 1248 (12.1 km), 192 at 1262 (9.1 km), 255 + VISUAL ID at 1275 (5.7 km); **AA-6 launched at 5.3 km one second later** (alert > 0xC0, nose on, > 4 km = 8 - 2 x opp).
+  Damage count 2 -> 5 (= opp + 1), bits 0x86, throttle cap 80 %.
+- **Evasion started late:** at 1233 s the present heading was "seen" (margin +7) but the alert budget (`_press`) waits until the next pulse would bank the alert past
+  0xC0 / the fighter is inside 12 km: first action at alert 128, 15 s and two seen pulses later.
+- **It picked the wrong safe heading:** at 1248.7 s (hdg 125, fighter at bearing ~14 deg, i.e. side-on) the safe set at bank 25 was 150-210 and 330-30; heading 150 was
+  25 deg away (margin -9), 165 was 40 deg (-19). It chose **330 (205 deg away, margin -6)** because the nearest-to-the-route rule (route_want ~299) beat the turn time. The
+  plane was mid right turn from the photo-run egress, rolled the wrong way for ~12 s (hdg 124.5 -> 127.4), turned left only from ~1259 s and had moved 30 deg (125 -> 94) when the
+  ID came: the fighter stayed on the beam (worst aspect for a pulse radar) for the whole 27 s. The turn then ran into the bank limit (20 deg below 500 ft: "no deeper", ~2.5 deg/s
+  vs RATE 3.0), and the stuck-key watchdog (UNSTICK_RATE 2.5) fired once on that legitimate turn at 1265.9 s (harmless: nothing was held).
+- **No missile reaction was possible: MissileWatch was in `observe` (the default below Elite, PRD).** It predicted HIT at the first sight (correct) and planned "hdg 330, bank 20,
+  156 kt + flare now -> overshoot 2.6 r (not robust)", but pressed nothing: flares stayed 12/12/12 in every snapshot, chaff 18, decoys 3. A flare lasts 10 ticks (~20 game s) at
+  Veteran and the AA-6 had ~4 s to go, so a flare at the launch very likely would have captured it (rules in section 1/3; the same worked on an SA-14 in memlog 1792546698; **not
+  tested on an AA-6**). The IR jammer would not have helped: inside the burn-through range (opp x 256 + 384 units = 14 km at Veteran) it does nothing against class 0.
+- **After the hit:** only MiG-25 #8 closed (to 1.9 km at 1286 s, diving 1703 -> 348 ft) and passed; the others stayed 11-18 km at alert 0. No second shot: by the decoded rule a
+  Veteran fighter cannot launch inside 4 km and its slot was busy until ~1277 s. So "survived the swarm" was mostly that rule plus a single fighter, not evasion. Whether a sim aircraft has
+  a gun that works inside 4 km is not decoded here.
+- **Verdict:** the first-launch outcome was not luck so much as three gaps in a row (late start, far heading, no CM). Fixes proposed, none made: (1) FighterWatch: choose the safe heading
+  by turn time first (route proximity as a tie-break, weighted down as the nearest fighter closes inside ~20 km), start at the first seen pulse when a fighter is inside ~20 km;
+  (2) MissileWatch: act (at least the flare / chaff / decoy, which cost no EMV) at Veteran too, or pre-drop on the launch of a class-0 missile; (3) let the evasion's bank exceed 20 deg when
+  the fighter is closing under 12 km, and make UNSTICK ignore turn rates the heading hold itself commanded; (4) the planner does not model fighters (alertsim: sites and SA-14 only), so a photo
+  target within ~20 km of a CAP gets no extra cost. **Untested:** all of (1)-(4) live; the pulse-radar aspect claim comes from the decoded return formula, not a flight.
+
+### Implemented 2026-11-03 (fixes 1 and 2 above; NOT flown; bank logic unchanged)
+- **FighterWatch** (`pilot/reactions/fighter.py`): (a) `EARLY_KM` 20: a fighter that has already seen us (alert > 0) and would see us again starts the evasion at once (was: alert
+  128, or inside 12 km); alert 0 is still tolerated. (b) `_pick`: the safe heading with the least turn (plus the goal's pull, weight 2.0 beyond 25 km falling to 0.25 inside 10 km,
+  and up to 40 deg for turning against the held bank) instead of the one nearest the route. On the real snapshots the evasion now starts at ~1233 s (was 1248.7) and takes a heading
+  within 60 deg of the nose (test on the memlog, skipped where it is missing). Replayed older evasions pick different headings (arbiter digests re-recorded).
+- **MissileWatch** `cm` mode, the default at Veteran (opp 2; Elite stays `act`, below Veteran `observe`; `--missile-watch cm`): plans with the route heading and the stores only
+  (flare / chaff / decoy; no heading fan, no jammers) and sends the CM key, nothing else. The cheapest clearing candidate wins, so a CM is only dropped when the no-CM plan predicts
+  a hit or a near pass. On the Elite replay 1792715432 it presses the same four CMs as `act` and never steers. **Bug found on the way:** in the 8 game s after the last missile
+  vanished, observe mode (and now cm) still returned the plan's heading / speed / bank and the arbiter applied it (the 1277.9-1280.8 s "missile" rows of the Kolobrzeg flight, hdg 330
+  with the plane at 90): only `act` returns it now.
+- **Untested live:** that a flare beats an AA-6 (rules say yes; worked on an SA-14); that the earlier start does not cost too many route minutes at Veteran (it will evade more often:
+  every fighter inside 20 km that has seen us once); the weights of `_pick` are judgement, checked on one geometry.

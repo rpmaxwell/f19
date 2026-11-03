@@ -118,7 +118,8 @@ class MissileWatch:
     KEY_LATENCY_S = 1.0
 
     def __init__(self, mode="observe", clutter=None):
-        """mode act / observe / off. clutter(x, y) -> territory grid byte of that cell (radar_game.site_return); None ->
+        """mode act / cm / observe / off. cm (2026-11-03, the Veteran default): plan as act, but only with a CM and no manoeuvre (the plane keeps
+        flying what the route / fighter evasion fly), and press only the flare / chaff / decoy key. clutter(x, y) -> territory grid byte of that cell (radar_game.site_return); None ->
         the snapshot's own cell map (ds:85FC)."""
         self.mode, self.clutter = mode, clutter
         self.state, self.plan, self.plan_end, self.clear_since = "off", None, None, None
@@ -326,7 +327,7 @@ class MissileWatch:
             if ttg and ttg - life > 1: cms.append((kind, ttg - life, None))
             if ttg and ttg // 2 > 1: cms.append((kind, ttg // 2, None))
         if stores[2] > 0 and not dmg40 and snap["world"]["cms"][0][3] == 0 and ok_kind(DECOY): cms.append((DECOY, 1, None))
-        if not dmg40:
+        if not dmg40 and self.mode != "cm":                 # cm mode: stores only (a radar jammer costs EMV, the IR jammer does nothing inside burn-through)
             if any(c > 0 for c in cls) and not snap["world"]["flags"] & 0x10 and ok_kind("ecm"): cms.append((None, None, "ecm"))
             if any(c <= 0 for c in cls) and not snap["world"]["flags"] & 0x20 and ok_kind("irj"): cms.append((None, None, "irj"))
         out = []
@@ -335,7 +336,8 @@ class MissileWatch:
         # stage 1: CM options on the current plan, and the heading fan with no CM, at the nav bank and current speed
         for kind, fr, jam in cms:
             out.append(Candidate(route_want, 20, P["kt"], kind, fr, jam, "plan"))
-        for h in heads: out.append(Candidate(h, 20, P["kt"], label="fan"))
+        if self.mode != "cm":
+            for h in heads: out.append(Candidate(h, 20, P["kt"], label="fan"))
         return out, heads, banks, kts, cms
 
     def choose(self, snap, fs, opp, route_want, base, threats):
@@ -349,7 +351,7 @@ class MissileWatch:
             c.cost, c.res, c.clear, c.margin = e["cost"], e["res"], e["clear"], e["margin"]; c.why = ", ".join(e["notes"][:3])
             evals.append(c); return c
         for c in stage1: run(c)
-        if not any(c.clear for c in evals):       # stage 2: the full grid, one CM option each
+        if self.mode != "cm" and not any(c.clear for c in evals):       # stage 2: the full grid, one CM option each (cm mode never manoeuvres)
             for h in heads:
                 for b in banks:
                     for kt in kts:
@@ -399,7 +401,9 @@ class MissileWatch:
             self.worst = ""
             if self.state == "off": return {}, ev
             self.clear_since = self.clear_since if self.clear_since is not None else self.gt
-            if self.gt - self.clear_since < self.CLEAR_S: return self._ov(fs), ev
+            if self.gt - self.clear_since < self.CLEAR_S:
+                ov = self._ov(fs)                                  # (sets the banner text) - only act mode may steer: observe / cm leaked the plan's heading, speed and bank here (2026-11-02, 3 s)
+                return (ov if self.mode == "act" else {}), ev
             off = [j for j in self.jam_on]
             self.state, self.plan, self.clear_since, self.cm_pending, self.action = "off", None, None, [], ""
             ov = {}
@@ -464,6 +468,7 @@ class MissileWatch:
             self.released = (self.gt, due[0], snap["stores"][due[0] - 1])
         if self.plan.jam and self.plan.jam not in self.jam_on:
             ov["jam_on"] = self.plan.jam; self.jam_on.add(self.plan.jam); ev.append(f"missile evasion: {CM_NAME[self.plan.jam]} ON")
+        if self.mode == "cm": return ({"cm": ov["cm"]} if "cm" in ov else {}), ev      # the key only: no heading, speed, bank or jammer override
         if self.mode != "act": return {}, ev
         return ov, ev
 
@@ -474,7 +479,7 @@ class MissileWatch:
         if not self.released: return None, None
         t, kind, stores0 = self.released
         left = max(1, int(round((t + self.KEY_LATENCY_S * self.ratio - self.gt) * fs / 2)))
-        if self.mode != "act": return (kind, left) if self.gt - t < self.WINDOW_S else (None, None)
+        if self.mode == "observe": return (kind, left) if self.gt - t < self.WINDOW_S else (None, None)
         if snap["stores"][kind - 1] < stores0 or self.gt - t > self.CM_LATENCY_S: return None, None
         return kind, left
 

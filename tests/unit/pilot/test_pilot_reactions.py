@@ -294,3 +294,68 @@ def test_fighter_watch_releases_when_the_route_is_safe():
     fw._step(st2, p, 101.0, 0.0, ac, 3)
     ov, ev = fw._step(st2, p, 120.0, 0.0, ac, 3)
     assert fw.state == "off" and any("clear" in e for e in ev)
+
+
+# ------------------------------------------------------------------------------------- 2026-11-03: the Kolobrzeg fighter launch
+def test_fighter_watch_starts_at_the_first_seen_pulse_inside_20_km():
+    """Veteran, 2026-11-02: a MiG-25 at alert 64 from 15.7 km used to be tolerated until alert 128. A fighter that has already seen us (alert > 0) and
+    would see us again starts the evasion inside EARLY_KM; one that has not seen us yet (alert 0) is still left alone, and so is one beyond EARLY_KM."""
+    fw = FighterWatch()
+    alt = next(a for a in range(250, 4000, 50) if fw._margin(_mig(2, 19, 0, a)[3][0], (15000.0, 20000.0), 0.0, 190, a, 2) >= 0)
+    assert _press(2, 19, 0, alt) is None                                               # not seen yet
+    assert "alert 64" in _press(2, 19, 64, alt)                                         # seen once, would be again: act now
+    assert _press(2, 22, 64, alt) is None                                               # still far
+    assert _press(2, 19, 64, 250) is None                                               # at 250 ft it does not see us: left alone
+
+
+def test_fighter_watch_picks_the_quickest_safe_turn_when_the_fighter_is_close():
+    """2026-11-02: hdg 125, route 299, safe headings 150-210 and 330-30: it chose 330 (205 deg of turn) over 150 (25 deg); the MiG-25 was on the beam all along."""
+    fw = FighterWatch()
+    safe = [150, 165, 180, 195, 210, 330, 345, 0, 15, 30]
+    assert fw._pick(safe, 125.0, 299.0, 12.0, 0.0) == 150
+    assert fw._pick(safe, 125.0, 299.0, 30.0, 0.0) == 330                                # a long way off the route still pulls
+    assert fw._pick([150, 100], 125.0, 125.0, 12.0, -20.0) == 100                        # banked left: the heading that needs no roll reversal
+    assert fw._pick([150, 100], 125.0, 125.0, 12.0, 20.0) == 150
+
+
+@pytest.mark.skipif(not (H.S.logs / "memlog" / "1793673062").exists(), reason="the 2026-11-02 Kolobrzeg memlog is not on this machine")
+def test_fighter_watch_on_the_kolobrzeg_memlog():
+    """FighterWatch on the real snapshots: alert 64 at 1233.6 s (MiG-25 #8, 15.7 km): it now starts there, and its heading is within 60 deg of the nose."""
+    import dataclasses
+    from f19.memory.reader import ReplayReader
+    rr = ReplayReader(H.S.logs / "memlog" / "1793673062"); t0 = 1793673033
+    fw = FighterWatch(); started = None
+    for t in rr.times():
+        if not 1226 <= t - t0 <= 1262: continue
+        rr.seek(t); st = rr.snapshot(True)
+        ctx = FlightContext(ManualClock(t)); ctx.want = st.heading
+        cmd = fw.step(dataclasses.replace(st, opp=2), ctx)
+        if started is None and cmd.heading is not None and fw.state == "evade": started = (t - t0, cmd.heading, st.heading)
+    assert started is not None and started[0] < 1240, started                           # was 1248.7 s
+    assert abs((started[1] - started[2] + 180) % 360 - 180) <= 60, started
+
+
+def test_missile_watch_default_modes():
+    from f19.pilot.arbiter import Arbiter
+    assert [Arbiter.default_missile_mode(o) for o in range(4)] == ["observe", "observe", "cm", "act"]
+
+
+@need_fix
+def test_missile_watch_cm_mode_presses_stores_but_never_steers(monkeypatch):
+    """cm mode (the Veteran default): the plan is made with CMs only; the Command carries the CM key and nothing else, including in the 8 s after the
+    missiles are gone (observe / cm used to hand back the plan's heading, speed and bank there). Replay 1792715432 (decoy / chaff predicted)."""
+    from f19.cli.memlog_checks import load_run
+    run = "1792715432"; R = H.Run.load(run); snaps = load_run(run, logs=H.FIX / "logs")
+    gbyte, _ = H.theater_grid(R.mission.get("theater", "CE"))
+    monkeypatch.setattr(MissileWatch, "BUDGET_S", 1e9)
+    ctx = FlightContext(ManualClock(0.0)); cms = {}
+    for mode in ("observe", "cm", "act"):
+        mw = MissileWatch(mode, gbyte); got, steers = [], 0
+        for sn in snaps:
+            P = sn["player"]; ctx.clock.set(sn["t"]); ctx.want = float(R.row_at(sn["t"])["want"])
+            c = mw.step(flat_state(P["alt"], P["kt"], P["hdg"] * 360 / 65536, P["x"], P["y"], missile_world=copy.deepcopy(sn)), ctx)
+            steers += any(v is not None for v in (c.heading, c.speed_kt, c.bank_max, c.rate_cap)) or bool(c.jam_on)
+            if c.cm: got.append(c.cm)
+        cms[mode] = (got, steers)
+    assert cms["observe"] == ([], 0) and cms["cm"][1] == 0 and cms["act"][1] > 0
+    assert cms["cm"][0] and cms["cm"][0] == cms["act"][0]                              # the same CM requests as act mode on this flight

@@ -24,27 +24,29 @@ from f19.memory import ReplayReader
 from f19.pilot.controls import Controls
 from f19.pilot.loops import Loops, Modes, SpeedHold
 
-# digest of every tick's outputs per scenario (see the module docstring); recorded 2026-10-30 from the run that agreed with nav's old loop code
+# digest of every tick's outputs per scenario (see the module docstring); recorded 2026-10-30 from the run that agreed with nav's old loop code.
+# 2026-11-03: the runs 1792609731 / 1792715432 and 'synthetic' were re-recorded for SinkGuard (it fires in the real sinks of those two flights: 170 ft at
+# -27 ft/s, and 83 ft at -13 ft/s at 133 kt; the dive of the synthetic loop). With the guard switched off every old digest still matches.
 GOLD = {
-'1792609731-auto-False': '2ba3b6be649a99fd',
+'1792609731-auto-False': 'a5b74d997f8c85e9',
     '1792546698-auto-False': 'ade52f29723f540e',
-    '1792715432-auto-False': 'df05f8c8dc1b60e9',
-    '1792609731-hdg-False': '80d56dc039c82587',
+    '1792715432-auto-False': '6da377a8a75ca351',
+    '1792609731-hdg-False': 'c45c9156e52acfaf',
     '1792546698-hdg-False': '3d8e9589ef3ccc4d',
-    '1792715432-hdg-False': '7592014486a339c1',
-    '1792609731-alt-False': '20ed85c65417bbc9',
+    '1792715432-hdg-False': 'f44ec2cbe9ef517c',
+    '1792609731-alt-False': '37bcd0d9b226e4bd',
     '1792546698-alt-False': '7ed560efdf0f0086',
-    '1792715432-alt-False': '154c8edb2a2b9d2b',
-    '1792609731-auto-True': '939284d1e58da980',
+    '1792715432-alt-False': '75cb1a66a2c24c23',
+    '1792609731-auto-True': '4e3e98169f6293bc',
     '1792546698-auto-True': 'f0e721aea9d76f7a',
-    '1792715432-auto-True': '28ab7a67e89c94f4',
-    '1792609731-hdg-True': '0b8843aac6bff886',
+    '1792715432-auto-True': '1e03c972c4667ca2',
+    '1792609731-hdg-True': 'd57f7a136f564553',
     '1792546698-hdg-True': '106238469e1006aa',
-    '1792715432-hdg-True': '64a1f9ceb17f0419',
-    '1792609731-alt-True': 'a1e38a11ceef234c',
+    '1792715432-hdg-True': '341159732792b7d4',
+    '1792609731-alt-True': '465144e456bbd2a1',
     '1792546698-alt-True': '4c53fb9d6ea16ce4',
-    '1792715432-alt-True': '158db5633098bf0c',
-    'synthetic': '09c7f844b77e641e',
+    '1792715432-alt-True': 'bae9782a61fddb2a',
+    'synthetic': 'a49bd64c215ad809',
 }
 
 
