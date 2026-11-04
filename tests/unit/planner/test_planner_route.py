@@ -183,3 +183,7 @@ def test_one_altitude_and_per_leg_speeds_by_default(egame):
     kts = {s["enemy"]: s["kt"] for s in tl["steps"] if not s["override"]}
     assert len({s["kt"] for s in tl["steps"]}) > 1 and kts[False] > kts[True]
     assert fuelplan.min_lb_km(ctx.P) <= min(s["lb_min"] / (s["kt"] * 1.852 * 0.788 / 60) for s in tl["steps"]) + 1e-9
+    # corners: capped at corner_kt where a setting that low holds level (a light plane's slowest is 224-240 kt)
+    banked = [s for s in tl["steps"] if s["bank"] > 0]
+    straight = [s["kt"] for s in tl["steps"] if s["bank"] == 0 and not s["override"] and not s["enemy"]]
+    assert banked and straight and max(s["kt"] for s in banked) <= 240 and max(straight) > max(s["kt"] for s in banked)

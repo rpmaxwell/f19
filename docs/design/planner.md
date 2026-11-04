@@ -15,9 +15,10 @@ How src/f19/planner models radar, altitude and fuel from the game's own rules. M
   250 ft near radar, `threat_ft`, `alt_lead_km`, `min_high_km`, `low_in_enemy_from_opp`, all removed): the whole flight is at
   `cruise_ft` = 250 ft (low, as behind enemy lines). Altitude barely moves radar exposure; speed does (Doppler return grows
   with speed). Per-step speed comes from the fuel model (below) and the autopilot follows each leg's `speed_kt`
-  (`Arbiter`, `FlyLeg.leg_speed`). `nav_hold_kt` is now None (a number holds one speed everywhere: a time limit sets one). Corner radius scales with the
-  fastest planned speed (`min_turn_radius_km` x speed / `turn_ref_kt`, 190), since nav's turn-rate cap is in deg/s.
-  Untested in flight: per-leg speed changes, and corners at 300+ kt. Takeoff still climbs to >= 450 ft.
+  (`Arbiter`, `FlyLeg.leg_speed`). `nav_hold_kt` is now None (a number holds one speed everywhere: a time limit sets one). The 20 km corner radius
+  floor is for 190 kt (nav's turn-rate cap is in deg/s), so banked steps (corner arcs, loiter turns) and `corner_lead_km` (4)
+  before them fly at most `corner_kt` (190); scaling the radius with speed instead (22 km at 212 kt) failed on PG's mountains.
+  Legs are split where the throttle / flaps setting changes. Untested in flight: per-leg speed changes and the slow-down before arcs. Takeoff still climbs to >= 450 ft.
 - **SA-14 cells** (bit 0x10) cost 30 samples/min by day, padded 4 km (fillets cut corners); `sa14_live` overrides.
 - **Fuel/speed** (planner/fuelplan.py): enemy cells least lb/min that holds level (50 % + flaps), elsewhere least
   lb/km (70 % clean); slower where that keeps a site under the margin. Integrated with fuel weight; landing reserve checked.

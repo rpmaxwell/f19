@@ -20,7 +20,7 @@ RADIUS_FLOOR_KM = 20.0
 
 DEFAULTS = dict(
     # --- hard limits (validator rejects a route that breaks one) ---
-    min_turn_radius_km=RADIUS_FLOOR_KM,   # at turn_ref_kt; the router scales it by (fastest planned speed / turn_ref_kt) when above 1
+    min_turn_radius_km=RADIUS_FLOOR_KM,   # at corner_kt
     fuel_loaded_lb=10000.0,    # internal fuel at takeoff (EGAME 0x3cce sets 10000)
     extra_fuel_bays=0,         # Extra Fuel tanks carried (0-3; plan.json "extra_fuel" sets it): +1900 lb each, transferred
                                # by nav when fuel < 500 lb (phases.FuelTransfer); no weight, no EMV until then
@@ -48,7 +48,9 @@ DEFAULTS = dict(
     # --- radar (radar.py, analysis/radar_game.py) ---
     radar_margin=10.0,         # a site counts as seeing the plane when return + EMV > 100 - this
     pulse_cost_samples=3.0,    # one expected seen pulse costs this many enemy samples (ID = 10, launch = mission)
-    turn_ref_kt=190.0,         # the speed RADIUS_FLOOR_KM was measured at (nav's turn-rate cap is in deg/s, so radius grows with speed)
+    corner_kt=190.0,           # the speed RADIUS_FLOOR_KM was measured at: nav's turn-rate cap is in deg/s, so radius grows with speed. Banked
+                               # steps (corner arcs, loiter turns) fly at most this (2026-11-03; a 22 km radius at 212 kt did not fit PG's mountains)
+    corner_lead_km=4.0,        # slow down this far before an arc
     turn_bank_deg=12.0,        # bank in a 0.8 deg/s turn: EMV ~7 level -> ~10 turning (2026-10-14) = ~12 deg
     loiter_bank_deg=25.0,      # bank in nav's 1.6 deg/s loiter turn (same scaling)
     bay_open_s=15.0,           # bay open before a photo point / Maverick launch (+24 EMV)

@@ -543,7 +543,7 @@ class Planner:
             if tl and tl["late_s"] > 0:
                 errs.append(f"time limit: the primary is reached at {tl['arrive_s'] / 60:.1f} game min, the limit is {limit / 60:.1f} "
                             f"({tl['kt']:.0f} kt, the fastest the throttles hold)")
-        split = fuelplan.split_at_alt(pts, fuel["steps"])           # one altitude per leg for nav
+        split = fuelplan.split_at_alt(pts, fuel["steps"], by_setting=not P.get("nav_hold_kt"))   # one altitude and speed per leg for nav
         if len(split) != len(pts):
             pts = split; fuel = fuelplan.integrate(self.W, self.RM, P, pts, bays, **start)
         reserve = self.P["landing_reserve_lb"]

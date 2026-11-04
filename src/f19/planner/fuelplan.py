@@ -180,12 +180,19 @@ def integrate(world, radar, P, pts, bay_points=(), start_fuel=None, start_t=0.0,
                 if win:
                     s_ = min(win, key=lambda s: s.kt)
                     if s_.kt < choice[k].kt: choice[k] = s_; override[k] = True
+        # corners: the 20 km radius floor is for corner_kt, so banked steps (and corner_lead_km before them) fly at most that
+        if not P.get("nav_hold_kt"):
+            slow = np.zeros(len(D), bool)
+            lead = int(round(P["corner_lead_km"] / STEP_KM))
+            for k in np.flatnonzero(roll > 0): slow[max(0, k - lead):k + 1] = True
+            for k in np.flatnonzero(slow & np.array([c.kt > P["corner_kt"] for c in choice])):
+                opts = reg.options(fuel[k], alt[k], load_of(D[k]["bank"]))
+                ok = [s_ for s_ in opts if s_.kt <= P["corner_kt"]]
+                choice[k] = min(ok, key=lambda s_: s_.lb_min) if ok else min(opts, key=lambda s_: s_.kt)
         # a profile that holds one airspeed (a time limit sets one): nav holds it with the throttle, whatever the plan's setting
-        # would give (2026-10-21 Katowice: 191 kt mean, 40 % for a quarter of the time when light), except where the radar
-        # override slowed the plane (2026-11-03). Without nav_hold_kt each step flies its own setting's speed (route.json speed_kt).
+        # would give (2026-10-21 Katowice: 191 kt mean, 40 % for a quarter of the time when light). Without nav_hold_kt each step flies its own setting's speed (route.json speed_kt).
         if P.get("nav_hold_kt"):
-            choice = [c if override[k] else
-                      c._replace(kt=int(P["nav_hold_kt"]),
+            choice = [c._replace(kt=int(P["nav_hold_kt"]),
                                  lb_min=hold_lb_min(reg, P, fuel[k], alt[k], load_of(D[k]["bank"]), int(P["nav_hold_kt"])))
                       for k, c in enumerate(choice)]
         # integrate
@@ -252,14 +259,16 @@ KEEP_WHOLE = ("runin", "launch", "photo", "overfly", "takeoff", "climb", "approa
 CARRY = ("probe", "loiter", "loiter_runin", "loiter_runout")
 
 
-def split_at_alt(pts, steps):
-    """Insert collinear points where the planned altitude changes, so each leg has one altitude for nav
+def split_at_alt(pts, steps, by_setting=False):
+    """Insert collinear points where the planned altitude (and with by_setting, the throttle / flaps setting, hence the speed:
+    per-leg speeds) changes, so each leg has one altitude and speed for nav
     (nav holds the alt_ft of the point a leg ends at). Legs ending at an attack / takeoff / landing point
     are never split: nav keys its attack and landing logic on that point's kind; they fly the lowest
     altitude any of their steps needs (leg_alt)."""
     cuts = {}
     for a, b in zip(steps, steps[1:]):
-        if a["alt"] == b["alt"] or b["leg"] != a["leg"]: continue
+        same = a["alt"] == b["alt"] and (not by_setting or (a["thr"], a["flaps"]) == (b["thr"], b["flaps"]))
+        if same or b["leg"] != a["leg"]: continue
         i = b["leg"]
         if (pts[i + 1][2] or {}).get("kind") in KEEP_WHOLE: continue
         q = np.asarray(b["xy"], float) - np.asarray(b["u"], float) * b["km"] / 2 * K

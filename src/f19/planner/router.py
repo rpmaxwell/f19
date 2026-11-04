@@ -78,9 +78,7 @@ class Router:
         self.W, self.RM, self.P = world, radar, profile
         P, f, a = profile, profile["fuel_ref_lb"], profile["cruise_ft"]
         self.e_set, self.t_set = regimes.pick(True, f, a), regimes.pick(False, f, a)
-        # nav's turn-rate cap is in deg/s, so a corner's radius grows with speed: scale the 190 kt floor by the fastest planned speed
-        fastest = float(P.get("nav_hold_kt") or max(self.e_set.kt, self.t_set.kt))
-        self.R = profile["min_turn_radius_km"] * max(1.0, fastest / P["turn_ref_kt"]) * K
+        self.R = profile["min_turn_radius_km"] * K        # corners are flown at <= corner_kt (fuelplan.integrate)
         self.sample_km = regimes.lb_per_sample(f, a) / self.t_set.lb_km       # transit km one sample is worth
         cd = P["coldwar_discount"]
         self.coldwar = fuelplan.coldwar_credit(regimes, P) if cd == "auto" else float(cd)
