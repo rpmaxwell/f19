@@ -129,10 +129,15 @@ START_NEW_FLAG = 0xCA6A                          # u8 1 from "Select New Mission
 START_GENERATE, START_GENERATE_RET = 0x76C8, 0x072C
 START_AFTER_GENERATE, START_AFTER_GENERATE_END = 0xB61C, 0xB72E
 START_GENERATE_CLEAR = (0x98E8, 0x9922, 0xBE48, 0xC977)   # bytes cs:B5F0 clears before calling the generator
-# TODO(live research, WP-4b): START's menu / cursor variables (which screen, which row is highlighted) are not
-# known yet. Find them by diffing PEEK snapshots while moving the cursor on the briefing room menu, the arming
-# screen, the options menu and the roster. Until then the mission tool uses fixed key sequences checked only
-# through START_NEW_FLAG and the briefing block.
+# START's shared menu routine and the arming screen (docs/game/menu-screens.md, 2026-11-06)
+START_MENU_CURSOR = 0xC7CC                       # u16 highlighted item: arming 0-17 weapons, 18 Arming Complete; options 0-3
+START_ARMING_MENU = 0xC7CE                       # u16 1 while the arming weapon menu is up
+START_BAY_PROMPT = 0xCA4C                        # u16 1 while "into which bay?" is up
+START_WEAPON_FLAGS = 0x9924                      # 18 x u16: 1 = refused at arming (rolled once per START load; not seen live)
+COMM_BAYS, COMM_BAY_COUNTS = 0x38, 0x40          # commData: 4 x u16 weapon index, 4 x u16 count
+PILOT_STATUS = 0x4E                              # pilot record u16: 0 Active, 1 Retired, 2 KIA
+# END: the debrief map's highlight words, relative to the "Review Mission" string (Review, Exit Debriefing)
+END_REVIEW_TEXT, END_HIGHLIGHT_REVIEW, END_HIGHLIGHT_EXIT = b"Review Mission", 0x250, 0x282
 
 # Theater .WLD working copy kept by the resident launcher (read_mission.py): records at +0x08 + 16 i from the copy's
 # start; generated target slots at +0x18 / +0x28; place records from +0x38. Located by the file's bytes 0x38:0x3E.

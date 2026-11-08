@@ -79,3 +79,65 @@ remain. `gamedata.mission_gen.select_from_roster(emu, reader, seed, prediction)`
 Enter (pilot), Enter (Accept), wait for ds:CA6A -> 0 (~3 s observed), compare the briefing block. Offline test only
 (`tests/unit/memory/test_mission_gen.py`). **Untested live:** that a seed poked on the roster is the one the generator
 uses (if not, ok comes back False and nothing is lost but one dealt mission). Arming is handled separately.
+
+## Arming screen (2026-11-06)
+Established by disassembling START's arming routine from a memory dump (physical 0x3A0F6-0x3AB4A at ds 0x3D2A0; START is
+not on disk here, so these addresses are for that load) and by live keys with the user watching. Difficulty not re-read
+this session (the pilot's assignment on 2026-10-30 was Veteran); nothing here looks difficulty-dependent, untested.
+Dumps and the cursor graph: `F19_DATA/dumps/menu/arming_*`.
+
+**Live-confirmed:**
+- **Screen detector:** `ds:C7CE` = 1 while the weapon menu is up; `ds:CA4C` = 1 while the "into which bay?" prompt is up.
+  On the first two dumps (`arming_0`, `arming_down1`) the routine had not started (`C7D6` = 1, `C7CE` = 0, same as the
+  briefing dump), and `down` changed no variable; why is not known. Check `C7CE` before sending arming keys.
+- **Cursor:** `ds:C7CC` (byte) = highlighted item: weapon index 0-17, or 18 = Arming Complete. Starts on 18, and returns
+  to 18 after every placement.
+- **Layout (83 taps, every arrow from every item):** three columns, no wrap. Column 1 = 0-5, column 2 = 6-11, column 3 =
+  12-17 (top to bottom), left/right move between columns on the same row. 18 sits above 12: `down` from 18 goes to 12,
+  and left / right / up on 18 do nothing. From 18: Camera (16) = `down` x5; Extra Fuel (17) = `down` x6; Maverick (5) =
+  `down` x6, `left` x2.
+- **Placing:** `enter` on a weapon opens the bay prompt, `enter` accepts the bay offered. Both respond within 0.05 s of
+  polling. The bay offered starts at 0 and moves on by 1 mod 4 after each placement (seen 0,1,2,3,0,1,2,3).
+- **Readback:** bays = 4 words at pilot block +0x38 (far pointer `ds:D066`, physical 0x18CA0 here), counts = 4 words at
+  +0x40, updated at once. Count comes from the table at `ds:7156` by weapon index. The same weapon may fill several bays.
+- Test on this screen: from (Camera, Snakeye, Maverick, AIM-9M) counts (1,3,2,4) to (Extra Fuel x3, Maverick) counts (1,1,1,2),
+  then back, 8 placements, no failure. So one fixed key sequence arms `rules.loadout`'s Maverick loadout.
+
+**From the disassembly, not seen live:**
+- No code in this routine restricts a weapon to a bay.
+- **Out-of-stock weapons:** on the first arming after START's startup code ran (`C7D6` = 1, see the Options note below), the game clears the flag
+  table `ds:9924` (18 words), then makes `0x4134E(5)` attempts to flag `0x4134E(18)`. `0x4134E` is taken to be random(n)
+  (not confirmed). A pick is skipped if `ds:7932[w]` = 0xFF (weapons 13 FAE, 16 Camera, 17 Extra Fuel: never flagged), if the
+  weapon named by `7932[w]` is already flagged, or if `w` is in a bay. The menu refuses a flagged weapon (`enter` stays in
+  the menu and greys it). This session's table was empty, so a refusal has not been seen, and the "out of stock" meaning is
+  an inference from the code. A Maverick already in a bay when the screen opens should be safe.
+- With `ds:98F7` = 1, item 16 is a special-equipment item: it stores weapon 0x13 (SP EQUIP), not Camera.
+- Choosing 18 leaves the routine; then if pilot +0x2A = 0 all four counts are zeroed. Meaning of +0x2A unknown.
+
+**Options menu and re-roll (2026-11-06, live, same session):**
+- Arming Complete (`enter` on item 18) leaves the routine with the loadout unchanged and opens the options menu: 0 Select New
+  Mission, 1 Intelligence Briefing, 2 Arm Your Plane, 3 Begin Mission. It uses the same menu routine (cs:0AE8, physical
+  0x2DD88), so **`ds:C7CC` is its cursor too**; the highlight word of item i is `ds:6E84 + 0x32*i`. Entry is on 3. `down` on 3
+  stays on 3 (no wrap); `up` x3 reaches 0, confirmed by C7CC and the highlight. **`mission_finder` assumes item 0, and its first
+  Enter on item 3 would be Begin Mission**, so check C7CC = 0 first. It does not check this itself.
+- `mission_finder --primary destroy --secondary destroy --no-time-limit` from item 0: dealt the predicted mission (seed
+  0x008A05A6, Radom + Katowice).
+- A new mission replaces the bays: (Camera, Snakeye, Maverick, AIM-9M) became (Snakeye, Fireye, Extra Fuel, AIM-9M), counts
+  (3,2,1,4). Which loadout a mission deals is not decoded.
+- From the fresh briefing, three `enter`s reach arming: C7CC 0, then 6, then C7CE = 1 with C7CC = 18.
+- `C7D6` stayed 0 through the re-roll and the second arming, and the table stayed empty. Its only setter is 0x2D53E, next to
+  `CA6A = 1` and `98F7 = 0`, not the briefing entry (cs:B5F0), which is taken to be START's startup path. So the roll appears
+  to happen **once per START load, not once per mission**: re-rolling in place does not re-roll stock. That fits the roster
+  having CA6A = 1 after a flight, but a roll after a flight has not been seen. This load's roll (2026-11-06) flagged nothing.
+
+**Untested:** a load where the roll flags something; arrows or Esc
+at the bay prompt; `enter` on a flagged weapon; a mission where `ds:98F7` = 1; whether these ds offsets hold in another load
+of START (they should, ds-relative).
+
+## Loop, END to arming, live (2026-11-07)
+Veteran, CE, after the first loop flight (landed by the user). `Game.through_end` from Exit Debriefing / medals reached the roster
+after one `enter`; pilot status Active. `select_from_roster` with seed 0xD8F16ADF (SameTaskSpec, no time limit, no SA-14 target)
+dealt the predicted mission (Leck, photograph Tank Farm at Cottbus and SAM Radar at Mittenwalde): **a seed poked on the roster is
+the one the generator uses** (the "untested" note above). Three Selectors from the briefing reached arming on Arming Complete. The
+reader then warned of two differing mission copies in memory (0x18D52, 0x4865E) and chose the one matching the deal. The debrief
+map with the cursor on Review Mission (`down` before `enter`) was not exercised: the user had already left the map.
