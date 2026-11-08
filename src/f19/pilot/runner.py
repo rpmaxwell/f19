@@ -325,7 +325,10 @@ class Runner:
         if dec.handover or dec.exit: self.release(roll_level=hdg_on)
         landed = self.exit_on_done and dec.phase == "landed" and not dec.exit
         if landed or dec.exit:
-            return self._finish(now, state, dec, route, events, self.LANDED_EXIT if landed else dec.exit, wait_end=landed or self._ejected)
+            # 2026-11-07 (loop run 4, two landings): after a LANDING the game waits for a key on the landed screen and never reaches END.EXE
+            # by itself, so lingering only froze it for LINGER_MAX_S; exit at once (the next client - the mission loop - presses space).
+            # An eject still lingers: the game goes on to the debrief by itself there.
+            return self._finish(now, state, dec, route, events, self.LANDED_EXIT if landed else dec.exit, wait_end=self._ejected and not landed)
         if self.loops.airborne(state):
             for e in self.combat_log(now): self._event(now, e, events)
         rep = self.loops.step(self.controls, state, dec.command, ctx, dec.phase, dec.takeoff_active, now)

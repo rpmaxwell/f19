@@ -161,13 +161,12 @@ def test_wait_for_end_exe_needs_two_misses_and_times_out():
     assert "END.EXE not seen within 5 s" in out[-1].exit and out[-1].exit.startswith("director: ejected")
 
 
-def test_landed_exit_on_done_waits_for_end_exe():
+def test_landed_exit_on_done_exits_at_once():
+    """2026-11-07: after a landing the game waits for a key, never for END.EXE by itself - no linger (it froze the game for 180 s)."""
     from f19.pilot.arbiter import Decision
     r, emu = _runner(["--exit-on-done"], order_at=10 ** 6)
     r.exit_on_done = True
     dec = Decision(command=Command(), overrides=Command(), want=0.0, route_want=0.0, phase="landed", behavior="landing", exit=None)
     r.arb.step = lambda state, ctx: dec
     first = r.tick()
-    assert first.exit is None and r._linger is not None
-    r.reader.gone = True
-    assert _until_exit(r)[-1].exit == r.LANDED_EXIT
+    assert first.exit == r.LANDED_EXIT and r._linger is None
