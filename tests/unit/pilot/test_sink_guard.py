@@ -17,7 +17,8 @@ NEXT_SENS = {1: 2, 2: 3, 3: 1}
 
 class Sim:
     """Loops + Controls + a crude vertical model. tick() returns the LoopReport."""
-    def __init__(self, alt, vs, pitch, phase="route", sens=1, kt=180.0, roll=-20.0, guard=True, cmd=None, up_rate=None):
+    def __init__(self, alt, vs, pitch, phase="route", sens=1, kt=180.0, roll=-20.0, guard=True, cmd=None, up_rate=None, thr=50):
+        self.thr = thr
         self.clock = ManualClock(0.0)
         self.kt, self.alt, self.vs, self.pitch, self.roll, self.sens, self.phase = kt, alt, vs, pitch, roll, sens, phase
         self.trim = pitch - vs / (AltitudeHold.VS_PER_DEG_KT * kt)           # pitch that gives vs = 0
@@ -54,7 +55,7 @@ class Sim:
     def tick(self, read_s=0.25):
         if self.alt <= 0.0: return None
         st = GameState(t=None, pos=Position(0.0, 0.0, int(self.alt)), att=Attitude(98.0, self.pitch, self.roll), speed_kt=self.kt,
-                       systems=Systems(flags=0x01, throttle=50), sensitivity=self.sens, time_mult=1.0)
+                       systems=Systems(flags=0x01, throttle=self.thr), sensitivity=self.sens, time_mult=1.0)
         rep = self.loops.step(self.ctl, st, self.cmd, self.ctx, self.phase, False, now=self.t)
         self.events += rep.events; self.log.append((round(self.t, 2), int(self.alt), round(self.vs, 1), round(self.pitch, 1), self.sens, rep.press))
         self.emu.take()
@@ -152,3 +153,50 @@ def test_the_guard_owns_the_keys_while_it_recovers():
 def test_escape_runs_down_to_30_ft():
     from f19.pilot import arbiter
     assert arbiter.ESCAPE_MIN_ALT <= 30
+
+
+def test_go_around_opts_in_to_the_guard():
+    """2026-11-07: the landing's go-around (phase "landing", flown by pitch) sank from 138 ft at -37 ft/s with no guard. Command.sink_guard opts in."""
+    ga = Command(heading=183.0, alt=500, vs_target=20.0, pitch_ctl=True, pitch_floor=6.0, sink_guard=True)
+    s = Sim(alt=120, vs=-24, pitch=-1.0, kt=400, phase="landing", cmd=ga)
+    for _ in range(4): s.tick()
+    assert s.loops.guard.active and any("pulling up" in e for e in s.events), s.events
+    s = Sim(alt=120, vs=-24, pitch=-1.0, kt=400, phase="landing", cmd=Command(heading=183.0, alt=500, vs_max=10.0))
+    for _ in range(4): s.tick()
+    assert not s.loops.guard.active, "without the opt-in the landing phase still never sees the guard"
+
+
+def test_the_fatal_go_around_sink_is_recovered():
+    """The 2026-11-07 crash from its worst point: 109 ft, -24 ft/s, ~400 kt (nav 1794077084, t 3031.6)."""
+    ga = Command(heading=183.0, alt=500, vs_target=20.0, pitch_ctl=True, pitch_floor=6.0, sink_guard=True)
+    s = Sim(alt=109, vs=-24, pitch=-2.0, kt=400, phase="landing", cmd=ga).run(20)
+    assert s.min_alt > 30 and s.alt > 109, (s.min_alt, s.log[-5:])
+
+
+def test_the_guard_gives_full_power_while_it_recovers():
+    """2026-11-07 loop run 3: the guard flew a go-around for 170 s with the throttle at 40 % (the speed hold is off while it flies)."""
+    ga = Command(heading=183.0, alt=500, vs_target=20.0, pitch_ctl=True, sink_guard=True)
+    s = Sim(alt=68, vs=-14, pitch=8.0, kt=110, phase="landing", cmd=ga, thr=40)
+    presses = [s.tick().press for _ in range(12)]
+    assert s.loops.guard.active or any("clear" in e for e in s.events)
+    assert sum("full power (40%)" in p for p in presses) >= 2, presses       # re-pressed every POWER_RETRY s while it reads low
+    s = Sim(alt=68, vs=-14, pitch=8.0, kt=110, phase="landing", cmd=ga, thr=100)
+    assert not any("full power" in (s.tick().press or "") for _ in range(6)), "no presses at full power"
+
+
+def test_the_guard_hands_back_when_level_and_stuck_low():
+    """Run 3 again: level at 30-60 ft, never reaching EXIT_ALT. After STUCK_S with the sink stopped the guard hands back."""
+    ga = Command(heading=183.0, alt=500, vs_target=20.0, pitch_ctl=True, sink_guard=True)
+    s = Sim(alt=45, vs=-6, pitch=4.0, kt=110, phase="landing", cmd=ga, up_rate={1: 0.0, 2: 0.0, 3: 0.0})
+    s.trim = s.pitch                                                          # the plane levels off but cannot climb
+    s.run(SinkGuard.STUCK_S + 4)
+    assert any("level after" in e and "handing back" in e for e in s.events), s.events
+
+
+def test_the_go_around_keeps_full_power_without_the_guard():
+    """Command.throttle_max in the landing phase: full power every POWER_RETRY s while the throttle reads low, and no speed-hold presses."""
+    ga = Command(heading=183.0, alt=500, vs_max=10.0, sink_guard=True, throttle_max=True)
+    s = Sim(alt=300, vs=10, pitch=8.0, kt=150, phase="landing", cmd=ga, thr=40)
+    presses = [s.tick().press for _ in range(20)]
+    assert not s.loops.guard.active
+    assert sum("full power" in p for p in presses) >= 2 and not any("thr" in p for p in presses), presses

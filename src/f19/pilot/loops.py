@@ -334,6 +334,11 @@ class SinkGuard:
     PHASES = ("route", "attack", "strafe")
     TTI_S, MIN_SINK, ALT_MAX, LOW_ALT, LOW_SINK = 7.0, 8.0, 400, 50, 4.0
     EXIT_VS, EXIT_ALT, HOLD_S = 4.0, 60, 1.0
+    # 2026-11-07 loop run 3: in a go-around the guard held the stick for 170 s at 30-60 ft, never reaching EXIT_VS / EXIT_ALT, with the
+    # throttle left at 40 % (the speed hold is off while the guard flies) until it flew into the ground. In the landing phase, after STUCK_S
+    # of recovery with the sink stopped (vs >= STUCK_VS) it hands back anyway; it re-arms at once if the plane sinks again. Loops also gives
+    # full power meanwhile (Loops.full_power, landing only).
+    STUCK_S, STUCK_VS = 8.0, 0.0
     RECOVER_VS = 10.0                                  # ft/s: the climb the goal pitch is aimed at
     PITCH_CAP, PITCH_CAP_SLOW, SLOW_KT = 14.0, 9.0, 140
     P_DEAD, P_GAP, EVAL_S, SETTLE_S = 0.5, 0.35, 0.9, 2.0
@@ -370,8 +375,10 @@ class SinkGuard:
         alt, sens, events, press = state.alt_ft, state.sensitivity, [], ""
         vs = self._vs(now, alt, ts)
         if vs is not None: self.last_vs = vs
-        eligible = airborne and phase in self.PHASES and vs is not None and (
-            phase == "route" or (cmd.vs_target is None and not cmd.pitch_ctl and cmd.pitch_deg is None))
+        # cmd.sink_guard: a phase outside PHASES opts in (the landing's go-around and circuit: the 2026-11-07 go-around sank from 138 ft at
+        # -37 ft/s into the ground with no guard), even while it flies by pitch itself
+        eligible = airborne and vs is not None and (cmd.sink_guard or (phase in self.PHASES and (
+            phase == "route" or (cmd.vs_target is None and not cmd.pitch_ctl and cmd.pitch_deg is None))))
         if self.state == "off":
             if not eligible: return False, press, events
             tti = alt / -vs if vs < 0 else float("inf")
@@ -380,9 +387,10 @@ class SinkGuard:
             self._reset(); self.state, self.t0 = "recover", now
             events.append(f"SINK GUARD: {alt} ft, vs {vs:+.0f} ft/s, {tti:.1f} s to the ground, pitch {state.att.pitch:+.1f}, sens {sens} - pulling up")
         if self.state == "recover":
-            left = phase not in self.PHASES                                    # the phase ended under us: hand back
-            if left or (now - self.t0 >= self.HOLD_S / ts and vs is not None and vs >= self.EXIT_VS and alt >= self.EXIT_ALT):
-                events.append(f"SINK GUARD: clear at {alt} ft, vs {0 if vs is None else vs:+.0f} ft/s, pitch {state.att.pitch:+.1f}"
+            left = phase not in self.PHASES and not cmd.sink_guard           # the phase ended under us: hand back
+            stuck = phase == "landing" and now - self.t0 >= self.STUCK_S / ts and vs is not None and vs >= self.STUCK_VS
+            if left or stuck or (now - self.t0 >= self.HOLD_S / ts and vs is not None and vs >= self.EXIT_VS and alt >= self.EXIT_ALT):
+                events.append(f"SINK GUARD: {'level after ' + str(round(self.STUCK_S)) + ' s, handing back' if stuck and not left else 'clear'} at {alt} ft, vs {0 if vs is None else vs:+.0f} ft/s, pitch {state.att.pitch:+.1f}"
                               + (", sensitivity back to 1" if self.raised and sens != 1 else ""))
                 self.state = "restore" if self.raised and sens != 1 else "off"
             else:
@@ -452,6 +460,17 @@ class Loops:
         self.flaps = FlapsRule()
         self.speed = speed if speed is not None else SpeedHold()
         self.climbed = False
+        self.power_next = -1e9
+
+    POWER_THR, POWER_RETRY = 95, 2.0
+
+    def full_power(self, controls, state, now, ts):
+        """Shift+= while the throttle reads under POWER_THR, at most every POWER_RETRY s (2026-11-07 loop run 3: the go-around's one
+        THROTTLE_MAX on entry left the throttle at 40 % for the rest of the flight). A damaged engine (SpeedHold.capped) gets no presses."""
+        thr = state.systems.throttle
+        if thr is None or thr >= self.POWER_THR or now < self.power_next or self.speed.capped is not None: return ""
+        controls.scan(EQUALS, True, TAP); self.power_next = now + self.POWER_RETRY / ts
+        return f"full power ({thr}%)"
 
     def airborne(self, state):
         """nav: never act on the ground (takeoff roll included), but once above CLIMB_ALT stay in control at any
@@ -476,9 +495,12 @@ class Loops:
         # the sink guard owns the stick (and the sensitivity key) while it recovers: nothing else presses a key that tick
         g_on, g_press, g_events = self.guard.step(controls, self.clock, now, state, cmd, phase, ts, airborne)
         rep.events.extend(g_events)
+        # full power while the guard recovers (the speed hold is off) and through a landing go-around (Command.throttle_max)
+        power = m.auto and airborne and phase == "landing" and (g_on or cmd.throttle_max)   # landing only: route recoveries flew well live
+        p_evt = self.full_power(controls, state, now, ts) if power else ""
         if g_on:
             self.heading.let_go(controls)
-            rep.press, rep.vs, rep.sens_ok = g_press, self.guard.vs, True
+            rep.press, rep.vs, rep.sens_ok = (g_press + " " + p_evt).strip(), self.guard.vs, True
             rep.hold_alt = AltitudeHold.hold_target(cmd, self.modes.alt)
             return rep
         if not sens_ok and (m.hdg or m.alt is not None):
@@ -497,7 +519,8 @@ class Loops:
             if g: rep.press = (rep.press + " " + g).strip(); rep.events.append(g)
         # no throttle presses while an attack holds the nose (a press blocks ~0.6 s: the pop overshot to +23.5)
         self.speed.lead_s = 5.0 if phase == "landing" else 0.0
-        if m.auto and airborne and phase not in ("landed", "handover") and cmd.alt_hold is not False:
+        if p_evt: rep.press = (rep.press + " " + p_evt).strip()
+        if m.auto and airborne and phase not in ("landed", "handover") and cmd.alt_hold is not False and not power:
             thr_evt = self.speed.step(controls, state, now, ts, allow_up=not cmd.no_thr_up, thr_floor=cmd.thr_floor)
             rep.press = (rep.press + " " + thr_evt).strip()
         return rep
