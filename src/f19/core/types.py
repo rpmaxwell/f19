@@ -69,6 +69,7 @@ class Systems:
     hud_lock: int | None = None          # ds:6342
     rwy_box: int | None = None           # ds:5534, nonzero = inside the runway box
     trackcam: int | None = None          # 2 air-to-ground, 0 air-to-air, 1 nav
+    stall_kt: int | None = None          # ds:9B82 stall speed, varies with load (flaps down 79-135; 2026-11-08)
 
     gear_up = property(lambda s: bool(s.flags & GEAR_UP))
     flaps = property(lambda s: bool(s.flags & FLAPS))
@@ -132,6 +133,7 @@ class GameState:
     speed_kt: float
     systems: Systems = Systems()
     opp: int | None = None               # ds:4EF0, 0 Green .. 3 Elite
+    war: int | None = None               # ds:4EF2 rules of engagement, 0 Cold War, 1 Limited, 2 Conventional
     emv: int | None = None               # ds:551C
     threat_color: int | None = None      # ds:552C
     vis_ids: int | None = None
@@ -154,6 +156,7 @@ class GameState:
     cam: TrackcamView | None = None      # trackcam selection inputs (Reads.enrich(cam=True)); None = not read
     frame_scale: int | None = None       # ds:4EFC frames per 2 s tick (read_gun fs)
     gun_slots: int | None = None         # bullet slots in use (read_gun nslots); rounds = systems.gun_rounds
+    gun_impact: tuple | None = None      # (x, y, alt, kill cooldown) of the last bullet ground impact (read_gun_impact), only when the gun phase asked
     missile_world: Any = field(default=None, compare=False, repr=False)   # missile_game.parse() dict (MissileWatch's snap)
 
     @property
@@ -196,7 +199,7 @@ class GameState:
                        loadout=tuple(tuple(x) for x in f.get("loadout", ())), fuel_lb=f.get("fuel", st.get("fuel")),
                        gun_rounds=rounds, flares=st.get("flares"), chaff=st.get("chaff"),
                        decoys=st.get("decoys"), dmg_bits=st.get("dmg_bits", 0), dmg_count=st.get("dmg_count"),
-                       locked=f.get("locked"), hud_lock=f.get("hud_lock"), rwy_box=f.get("box"), trackcam=trackcam)
+                       locked=f.get("locked"), hud_lock=f.get("hud_lock"), rwy_box=f.get("box"), trackcam=trackcam, stall_kt=f.get("stall"))
         threats = [Threat.from_site(d) for d in sites or ()] + [Threat.from_aircraft(d) for d in aircraft or ()]
         if alerts:
             sa, pa = alerts
@@ -206,7 +209,7 @@ class GameState:
         wps, wpi = waypoints if waypoints else ((), None)
         return cls(t=t, pos=Position.from_raw(state["x"], state["y"], state["alt"]),
                    att=Attitude(state["hdg"], f.get("pitch", 0.0), f.get("roll", 0.0)), speed_kt=state["spd"],
-                   systems=sys_, opp=f.get("opp"), emv=st.get("emv"), threat_color=st.get("threat"),
+                   systems=sys_, opp=f.get("opp"), war=f.get("war"), emv=st.get("emv"), threat_color=st.get("threat"),
                    vis_ids=st.get("vis_ids"), radar_ids=st.get("radar_ids"), alerted=st.get("alerted"),
                    net_alert=st.get("net_alert"), ap_alt=st.get("ap_alt"), spool=st.get("spool"),
                    n_events=st.get("n_events"), hud=st.get("hud", ""), threats=tuple(threats),
@@ -378,6 +381,7 @@ class RoutePoint:
     probe: str | None = None
     loiter: str | None = None
     acq: dict | None = None              # run-in point: trackcam acquisition window (far_km, near_km, len_km, presses, ok)
+    carrier: bool | None = None          # takeoff / landing point: the base is a carrier (deck at 128 ft, brakes on at the start)
 
     @property
     def xy(self): return self.x, self.y

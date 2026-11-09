@@ -1,184 +1,225 @@
-"""Landing (scripts/phases.py Landing) on step(state, ctx) -> Command.
+"""Landing: the speed-first landing (docs/design/landing_redesign.md, 2026-11-08) on step(state, ctx) -> Command.
 
-Approach fix -> Final -> touchdown -> stopped, on the planner's N-S axis. Runway box (docs/game/landing-takeoff.md):
-within +-5 units (+-78 m) of the base record's X and +-64 units (+-1 km) along Y. Touchdown limits (Realistic):
-kt*sin(glide) <= 19, bank <= 16.9 deg, gear down. Aims AIM_UNITS short of the base record, glides down ALT_PER_KM,
-flares to FLARE_VS, then idle + brakes (150 kt stops in ~0.84 km). Goes around (max power, climb, hand back) if it
-isn't down by the base record or is more than GA_XTRACK units off the centreline low down.
+Approach fix -> approach (configure, hold a low altitude, bleed the speed) -> drop (throttle to idle at a computed point, let the low speed
+bring the plane down) -> rollout -> stopped, on the planner's N-S axis. Runway box (docs/game/landing-takeoff.md): within +-5 units
+(+-78 m) of the base record's X and +-64 units (+-1 km) along Y; the touchdown limit (Realistic) allows kt*sin(pitch - AoA) <= 38, the drop uses 14-21.
 
-What used to be keys: gear "6" / flaps "9" / brakes "0" -> Toggle requests; thr.idle / thr.max -> THROTTLE_IDLE /
-THROTTLE_MAX (speed hold off); thr.target = APPROACH_KT / FINAL_KT -> Command.speed_kt (every approach / final tick).
+What a human does, and what replaced the old glide / flare / `short` latch (which crashed 2026-11-08 twice, see the design doc):
+  * flaps down at hand-over, gear down at GEAR_KM; the altitude is held LOW (the entry altitude, at most ALT_FAR) and the plane follows a gentle ramp
+    down to H_REL at the release point; the speed is bled by the throttle (SpeedHold, 10 % steps, floor 30 %) toward V_REL;
+  * the pitch is FED FORWARD from the game's angle-of-attack law: level flight needs pitch = AoA(kt, stall), which rises 3.7 -> 7 deg as the
+    speed bleeds from 253 to 181 kt (the 15:49 dive was a 5 deg deficit of exactly this). Pitch = AoA + KP x altitude error + KD x (ramp sink - vs);
+  * the release: idle when the distance to the aim point <= the drop distance for this height and speed (rules.landing_profile, model fitted on
+    five human drops to 0.01-0.08 km), at most REL_MAX_ALT ft; no level-off and no go-around once the drop has started;
+  * a stable gate at GATE_KM: too high / fast / gear up / off the centreline -> go around from a safe height, not at 60 ft.
+Pitch is flown through Command.pitch_deg (one tap per call, spaced here, down taps scaled for the slower nose-down rate); AltitudeHold stays silent
+while pitch_deg is set. Carrier (NOT flown; docs "Carrier"): the deck reads 128 ft, so heights are state.alt_ft - 128; box +-8 x +-30 units.
+Untested live: everything in this file (the model it comes from is validated only against recorded landings).
 """
 import math
 
 from f19.core.types import FLAPS, GEAR_UP, Action
 from f19.core.units import GAME_PER_WALL
+from f19.rules import landing_profile as LP
+from f19.rules.flight import CARRIER_DECK_FT
 
 from f19.pilot.phases._common import K, SpeedIntent, bearing, command_of, want_toggle, wrap
 
 
 class Landing:
     name, priority = "landing", 30
-    # First automatic landing (2026-10-18): touched down 26 units past the base record at 149 kt after floating at ~7 ft,
-    # stopped 5 units short of the box end. So: aim 48 units short (box starts 64 short), 135 kt, shallower float.
-    APPROACH_KT, FINAL_KT, ALT_PER_KM, AIM_UNITS = 170, 135, 60.0, 20
-    # flaps + final speed at 11 km (was 7): lowering them on the glide ballooned the plane to 544 ft at 6 km and it reached
-    # the aim point at 120 ft -> go-around (2026-10-18)
-    GEAR_KM, FLAPS_KM, FLARE_ALT, FLARE_VS, GA_XTRACK = 12.0, 11.0, 25, 4.0, 8
-    # Power to idle below IDLE_ALT (the float came from the speed hold adding power). 15 -> 30 ft (2026-10-30, Leck): at
-    # 143 kt and 50 % power the plane floated level at 22-24 ft past the aim point and never reached 15 ft.
-    # GA_PAST_UNITS: go around when more than this many units past the aim point and still above 20 ft (was AIM_UNITS = 48,
-    # i.e. at the base record; the runway box runs another 64 units past it, 2026-10-30).
-    IDLE_ALT, GA_PAST_UNITS = 30, 80
-    # 2026-10-30, second Leck landing (348 kt, 765 ft, 19 km out): flaps down at 340 kt ballooned the plane ~120 ft, the gear would not
-    # come down until ~260 kt (6 km out) and the speed hold took 100 s to bleed 348 kt, so the glide started ~190 ft high and ended
-    # in a steep dive (21 ft at -19 ft/s, 140 ft over the glide at the aim point). So: BLEED_KT: idle the engine while more than
-    # this above the target speed (resume the hold within RESUME_KT of it); HIGH_FT / HIGH_KM: go around when still above
-    # HIGH_FT with HIGH_KM to the aim point left; IDLE_SINK_MAX: idle at IDLE_ALT only when sinking slower than this (ft/s),
-    # else keep power down to LOW_IDLE_ALT. None switches each off.
-    # BLEED_KT is OFF (None): the first live try (2026-10-30, 252 kt at 11.6 km) cut the throttle to 0 and the speed hold, which adds power in
-    # small steps with pauses, only began adding it at 92 kt: stall, -90 ft/s, the plane hit the ground 3 km out. Do not switch it on
-    # without a power floor / a direct throttle command on the way back (and a test in the air at altitude).
-    BLEED_KT, RESUME_KT, HIGH_FT, HIGH_KM, IDLE_SINK_MAX, LOW_IDLE_ALT = None, 12, 160, 1.0, 10.0, 15
-    # 2026-10-30, fourth Leck landing (246 kt, 641 ft, 9 km out): the 12 ft/s sink limit is only ~85 ft/km at 230 kt against a 60 ft/km glide
-    # line, so a high fast entry never caught the line (190 ft above it at 1 km) and the height gate sent it around. So while more than
-    # STEEP_EXCESS ft above the line and above STEEP_ALT the limit is STEEP_VS ft/s (None: off).
-    STEEP_VS, STEEP_ALT, STEEP_EXCESS = 18.0, 150, 80
-    LOG_GO_AROUND = True                           # one event line with the reason (the old phases logged none)
-    # Short final (2026-10-20 go-around): below GLIDE_ALT the hold flies a SINK RATE aimed at the touchdown point
-    # (height / time to the aim point, at least MIN_SINK) with a GLIDE_DEADBAND ft/s deadband. And no power added below
-    # GLIDE_ALT unless slower than NO_THR_UP_KT.
-    GLIDE_ALT, MIN_SINK, GLIDE_DEADBAND, NO_THR_UP_KT = 150, 1.5, 2.0, 112
-    K_XT = 0.5
-    # 2026-10-31 (first flight after the refactor, Veteran, Rhein-Main): crash code 1, touchdown 106 units short of the base record = 42 units
-    # (0.65 km) short of the runway box, which starts BOX_HALF = 64 units short of the base. Findings (docs/game/landing-takeoff.md):
-    #  * AIM_UNITS 48 left only 16 units (250 m) between the aim point and the box edge. Now 36.
-    #  * the loops measure vertical speed per REAL second, the game runs GAME_PER_WALL x faster: vs_target (height / game seconds to the
-    #    aim) was 2.46x too gentle, which is the float of the earlier flights; it is converted here.
-    #  * the glide line was only a ceiling (alt_cap) with a 12-18 ft/s sink limit: from 280 ft the plane sank ~17 ft/s (real) against ~10 on
-    #    the line, ended 55 ft under it 1.7 km out and nothing reacted (floor=0 switches off the loop's UP!/SINK! guards). Now a tracker:
-    #    vs_target = -(sink on the line) + KG x (line - alt), which levels off under the line.
-    #  * landing short is the fatal error, so the touchdown point is PREDICTED (height / sink x speed) against the box start; short ->
-    #    power + level (SHORT_*), still short low down -> go around, nearly on the ground and outside the box -> eject (LevelOut).
-    BOX_HALF, KG, TRACK_DEADBAND = 64, 0.25, 3.0
-    SHORT_MARGIN_KM, SHORT_UNLATCH_KM, SHORT_ALT, GA_SHORT_ALT, GA_SHORT_KM, EJECT_ALT, EJECT_SINK = 0.15, 0.5, 300, 150, 0.3, 14, 3.0
+    # --- the approach (all tuned in the model: research/landing_ctl.py, 72/72 landings over the entry grid)
+    APPROACH_KT = 170                          # circuit speed
+    AIM_UNITS = 32                             # touchdown aim point, units before the base record (0.5 km = 0.5 km into the box; the model's drop is 0.03-0.15 km long, so the plane lands a little short of it)
+    V_FAR, V_REL, GEAR_KM, GEAR_KT = 150.0, 128.0, 7.0, 200.0
+    ALT_FAR, H_REL, RAMP_FT_PER_KM, REL_MAX_ALT = 300.0, 70.0, 80.0, 110.0
+    KP, KD, PITCH_MIN, PITCH_MAX, DROP_PITCH = 0.10, 0.6, -3.0, 14.0, 1.5
+    P_TOL, TAP_GAP_S, DOWN_TAP_SCALE = 0.4, 0.25, 2.5     # deadband (deg), spacing (real s), nose-down taps move 2.4 deg/s against 6 assumed
+    THR_FLOOR = 30                             # never below 30 % on the approach (the 15:49 crash cut to 20 %)
+    STALL_BAND = 12.0                          # kt: the live stall (ds:9B82) is clamped to the configuration's value +- this, low-passed
+    STALL_TAU_S = 3.0
+    GATE_KM, GATE_ALT_OVER, GATE_KT, GATE_XT = 4.0, 70.0, 180.0, 6.0
+    SINK_GUARD_MIN_ALT = 120                   # SinkGuard backs the approach above this height only: its pull-up would fight the drop
+    # --- rollout / go-around / circuit (unchanged from the 2026-11-07 work)
+    GA_XTRACK, GA_PAST_UNITS, FLARE_ALT = 8, 80, 25
+    K_XT, LEAD_S, TRACK_CAP_FAR, TRACK_CAP_NEAR = 0.5, 15.0, 35.0, 10.0
+    LOG_GO_AROUND = True
+    EJECT_ALT, EJECT_SINK = 14, 3.0
     GA_EJECT = True                            # in a go-around: this low, still sinking, outside the box -> Action.EJECT
-    SHORT_THR_KT = 15                          # while predicted short, hold FINAL_KT + this and allow the speed hold to add power
-    SHORT_VS = 1.0                             # ft/s (real) wanted while predicted short (level to a slight climb)
-    # Lead on the drift: steer on where the plane will be LEAD_S game s from now (xt + LEAD_S x drift rate).
-    LEAD_S = 15.0
-    # 2026-11-01 18:39 (Leck, nav 1793576324): 3.4 km from the aim point the plane was on the line at 187 ft and level (40 % power, 140 kt, pitch 5.6). The
-    # pitch loop then asked for ~3 deg (-10 ft/s) and the pitch went to 2.1 as the speed hold cut 40 -> 30 % (the speed rose with the nose down):
-    # the sink went -1 -> -17 -> -21 ft/s in 3 s, the plane was 37 ft under the line at 95 ft, predicted short and went around (correct). The
-    # 10-31 crash had the same shape (pitch 1.2 deg, -18 ft/s). The clean landing (nav 1793571829) never went under 3.8 deg and sank 5-9 ft/s.
-    # So below FLOOR_ALT: the pitch is never commanded under PITCH_FLOOR and the power never under THR_FLOOR (40 % holds 140 kt level).
-    # (the power floor only while not fast: a fast entry still has to bleed speed)
-    PITCH_FLOOR, THR_FLOOR, FLOOR_ALT, THR_FLOOR_MAX_KT = 3.5, 40, 300, 160
-    # The same flight, the cause of the dive: `short` is a latch and it flips the wanted sink between +1 (level off) and -10 ft/s. It latched at 288 ft
-    # (5149 s), unlatched ~5163 s and the target stepped 11 ft/s = ~3 deg nose-down in 3 taps; the sink overshot to -21, `short` latched again
-    # at 98 ft and the go-around followed. So the wanted sink may grow (more sink) by at most SINK_SLEW ft/s per real s; less sink is immediate.
-    SINK_SLEW = 1.5
+    GA_GEAR_ALT = 100                          # go-around: gear up only above this height and climbing
+    # carrier: untested; the box is +-8 x +-30 units
+    CARRIER = dict(AIM_UNITS=14, V_REL=120.0, GA_XTRACK=6, GA_PAST_UNITS=14)
+    GA_DONE_FT, CIRCUIT_FT, CIRCUIT_KM, MAX_GO_AROUNDS = 400, 500, 12.0, 3   # the fix is 20 km out: too far to go back to
+    # The circuit (2026-11-09; run 3 of the Leck test flew straight at the turn point and reached it 130 deg off the final course, 10 km out of line):
+    # fly out to the DOWNWIND point (CIRCUIT_OUT_KM past the turn-in distance, CIRCUIT_OFFSET_KM to the side the plane is on), then turn in with the
+    # centreline law (cap 45 deg) and call it a new approach only when ALIGNED: inside CIRCUIT_XT units of the centreline, within CIRCUIT_HDG deg of
+    # the final course, at least GATE_KM + 2 out. The 1.5 deg/s cap of the final is a 5 deg bank (an 8 km radius at 170 kt): the circuit turns at CIRCUIT_RATE.
+    CIRCUIT_OUT_KM, CIRCUIT_OFFSET_KM, CIRCUIT_RATE, CIRCUIT_XT, CIRCUIT_HDG, CIRCUIT_TRIES = 6.0, 6.0, 4.0, 12.0, 20.0, 3
+    # Go-around climb-out (2026-11-07 crash, pilot KIA): below GA_SAFE_FT fly by pitch toward a GA_CLIMB_VS climb, never under GA_PITCH_FLOOR,
+    # wings level on the heading it has, and let SinkGuard take over a sink. Above it the 500 ft hold, then the circuit.
+    GA_SAFE_FT, GA_CLIMB_VS, GA_PITCH_FLOOR = 300, 20.0, 6.0
 
-    def __init__(self, base, approach_fix):
+    def __init__(self, base, approach_fix, carrier=False):
+        self.carrier, self.deck = carrier, CARRIER_DECK_FT if carrier else 0
+        if carrier:
+            for k, v in self.CARRIER.items(): setattr(self, k, v)
         self.base, self.state = base, "approach"
+        self.go_arounds = 0
+        self.leg, self.side, self.tries = "out", 1, 0           # circuit: "out" to the downwind point, then "in" onto the final course
         self.rwy = bearing(approach_fix, base)                   # heading flown on final (0 or 180)
         self.s = 1 if abs(wrap(self.rwy)) < 90 else -1           # +1: landing northbound (approach from y larger)
         self.aim = (base[0], base[1] + self.s * self.AIM_UNITS)
-        self.idled, self.bleeding, self.hist = False, False, []
-        self.short, self.hist_vs, self.hist4 = False, None, []
+        self.hist, self.hist_vs = [], None
+        self.far_alt, self.stall_f, self.stall_t, self.next_tap = None, None, None, 0.0
+        self.gate_done = False
+        self._carry = []                                    # event lines from a go-around decided in a nested step
         self.done = False
-        self.vs_cmd, self.vs_cmd_t = None, None
 
     def wants_control(self, state, ctx): return not self.done
 
+    def _axis(self, a_km, l_km):
+        """World position of a point a_km before the aim point along the final course and l_km right of the centreline."""
+        return (self.base[0] + self.s * l_km * K, self.aim[1] + self.s * a_km * K)
+
+    def _stall(self, state, now):
+        """The stall speed the AoA law uses: the live ds:9B82 reading clamped to the configuration's value +- STALL_BAND and low-passed (it jumps
+        with the load: 79-135 kt with flaps down in the recordings), or the configuration's value when it isn't readable."""
+        cfg = LP.STALL_FLAPS if state.systems.flaps else LP.STALL_CLEAN
+        raw = state.systems.stall_kt
+        raw = cfg if not raw else max(cfg - self.STALL_BAND, min(cfg + self.STALL_BAND, float(raw)))
+        if self.stall_f is None or self.stall_t is None: self.stall_f = raw
+        else: self.stall_f += (raw - self.stall_f) * min(1.0, (now - self.stall_t) / self.STALL_TAU_S)
+        self.stall_t = now
+        return self.stall_f
+
     def step(self, state, ctx):
-        f, p, alt, spd, hdg = state.systems, state.xy, state.alt_ft, state.speed_kt, state.heading
-        acts, events, thr = [], [], SpeedIntent(ctx)
+        f, p, alt, spd, hdg = state.systems, state.xy, state.alt_ft - self.deck, state.speed_kt, state.heading
+        acts, events, thr = [], self._carry, SpeedIntent(ctx)
+        self._carry = []
         to_aim = (p[1] - self.aim[1]) * self.s / K               # km before the aim point (negative: past it)
-        to_box = (p[1] - (self.base[1] + self.s * self.BOX_HALF)) * self.s / K   # km before the runway box start (negative: inside / past it)
         xt = p[0] - self.base[0] if self.s > 0 else self.base[0] - p[0]   # + = right of the centreline, units
-        # One centreline law from intercept to touchdown: heading offset = -K * xt (units), capped 35 deg far out and
-        # 10 deg inside 4 km (K = 0.5 deg/unit keeps the lateral loop ~4x slower than the press-based heading hold).
-        cap = 35.0 if to_aim > 4.0 else 10.0
+        # One centreline law from intercept to touchdown: heading offset = -K * xt (units), capped 35 deg far out and 10 deg inside 4 km.
+        cap = 45.0 if self.state == "circuit" else self.TRACK_CAP_FAR if to_aim > 4.0 else self.TRACK_CAP_NEAR
         drift = spd * 0.5144 * K / 1000 * math.sin(math.radians(wrap(hdg - self.rwy)))   # units per s, + = rightward
         want = (self.rwy - max(-cap, min(cap, self.K_XT * (xt + self.LEAD_S * drift)))) % 360
         out = dict(want=want, rate_cap=1.5, floor=0)
-        if self.state == "final": out["pitch_ctl"] = True
         now = ctx.now(); self.hist = [h for h in self.hist + [(now, alt)] if h[0] >= now - 1.5]
         vs = (alt - self.hist[0][1]) / (now - self.hist[0][0]) if now - self.hist[0][0] >= 0.4 else None   # ft per REAL s
         self.hist_vs = vs
-        self.hist4 = [h for h in self.hist4 + [(now, alt)] if h[0] >= now - 4.0]
-        vs4 = (alt - self.hist4[0][1]) / (now - self.hist4[0][0]) if now - self.hist4[0][0] >= 2.0 else None   # smoother: the 1.5 s one swings +-5 ft/s
-        if self.state in ("approach", "final"):
-            if to_aim < self.GEAR_KM: want_toggle(acts, state, Action.GEAR_TOGGLE, False)
-            if to_aim < self.FLAPS_KM: want_toggle(acts, state, Action.FLAPS_TOGGLE, True)
-            tgt = self.FINAL_KT if to_aim < self.FLAPS_KM else self.APPROACH_KT
-            if self.BLEED_KT is not None and (self.bleeding or spd > tgt + self.BLEED_KT):
-                if not self.bleeding: thr.idle(acts); self.bleeding = True; events.append(f"landing: {spd:.0f} kt, engine idle until {tgt + self.RESUME_KT} kt")
-                elif spd <= tgt + self.RESUME_KT: self.bleeding = False; thr.set(tgt)
-            else: thr.set(tgt)
-            if to_aim < self.FLAPS_KM: self.state = "final"
-            out["alt_cap"] = max(0.0, to_aim * self.ALT_PER_KM)   # glide path: never above it, never climb to it
-            # sink limits by height: 12 ft/s above 100 ft, 6 ft/s down to the flare, 4 ft/s in the flare
-            out["vs_max"] = self.FLARE_VS if alt < self.FLARE_ALT else 6.0 if alt < 100 else 12.0
-            if self.STEEP_VS is not None and alt > self.STEEP_ALT and alt - out["alt_cap"] > self.STEEP_EXCESS: out["vs_max"] = self.STEEP_VS
-            # where will it touch down? height / sink (game s) x ground speed, against the box start
-            sink_g = -vs4 / GAME_PER_WALL if vs4 is not None else 0.0
-            reach = alt / sink_g * spd * 0.5144 / 1000 if sink_g > 0.5 and alt > 0 else math.inf     # km ahead at the current sink
-            was_short = self.short
-            # latched: once short it stays short until the prediction is SHORT_UNLATCH_KM clear (the sink estimate is noisy)
-            lim = to_box + self.SHORT_MARGIN_KM + (self.SHORT_UNLATCH_KM if was_short else 0.0)
-            self.short = (self.state == "final" and 0 < alt < self.SHORT_ALT and to_box > 0 and reach < lim)
-            if self.short and not was_short and self.LOG_GO_AROUND:
-                events.append(f"landing: predicted touchdown {reach:.2f} km ahead, box starts {to_box:.2f} km - short; power + level ({alt:.0f} ft, {spd:.0f} kt, sink {-vs4:.1f})")
-            if self.state == "final" and alt >= self.GLIDE_ALT:
-                # glide-slope tracker: feed-forward of the sink on the line (per real s) + correction toward the line
-                ff = self.ALT_PER_KM * spd * 0.5144 / 1000 * GAME_PER_WALL
-                out["vs_target"] = max(-out["vs_max"], min(6.0, -ff + self.KG * (out["alt_cap"] - alt)))
-                out["deadband"] = self.TRACK_DEADBAND
-            elif self.state == "final":
-                t_aim = max(2.0, to_aim * 1000 / max(30.0, spd * 0.5144)) / GAME_PER_WALL   # REAL s to the aim point (2 game s once past it)
-                out["vs_target"] = max(-out["vs_max"], min(-self.MIN_SINK, -alt / t_aim))
-                out["deadband"] = self.GLIDE_DEADBAND
-                out["no_thr_up"] = spd >= self.NO_THR_UP_KT
-            if self.short:
-                out["vs_target"] = max(out.get("vs_target", -99.0), self.SHORT_VS); out["no_thr_up"] = False
-                out["deadband"] = self.GLIDE_DEADBAND; out["vs_max"] = 6.0
-                thr.set(self.FINAL_KT + self.SHORT_THR_KT)
-            if self.state == "final" and 0 < alt < self.FLOOR_ALT and not self.idled:
-                out["pitch_floor"] = self.PITCH_FLOOR
-                if spd < self.THR_FLOOR_MAX_KT: out["thr_floor"] = self.THR_FLOOR
-            if "vs_target" in out:
-                want_vs = out["vs_target"]
-                if self.vs_cmd is not None and want_vs < self.vs_cmd:
-                    want_vs = max(want_vs, self.vs_cmd - self.SINK_SLEW * max(0.0, now - self.vs_cmd_t))
-                self.vs_cmd, self.vs_cmd_t, out["vs_target"] = want_vs, now, want_vs
+        g = GAME_PER_WALL * (state.ts or 1.0)                    # game s per real s
+        if self.state in ("approach", "drop"):
+            if self.far_alt is None: self.far_alt = min(self.ALT_FAR, max(alt, self.H_REL))
+            kt = spd
+            want_toggle(acts, state, Action.FLAPS_TOGGLE, True)
+            if to_aim < self.GEAR_KM and kt < self.GEAR_KT: want_toggle(acts, state, Action.GEAR_TOGGLE, False)
+            gear_down = not (f.flags & GEAR_UP)
+            stall = self._stall(state, now)
+            if self.state == "approach":
+                # --- speed: bleed toward V_REL by the release; the speed hold duty-cycles between the two 10 % steps that bracket it
+                v_tgt = self.V_REL + (self.V_FAR - self.V_REL) * max(0.0, min(1.0, (to_aim - 1.0) / 6.0))
+                thr.set(v_tgt); out["thr_floor"] = self.THR_FLOOR
+                # --- release or go around
+                drop_km = LP.drop_distance_km(alt, kt, False, self.DROP_PITCH, stall)
+                if alt <= self.REL_MAX_ALT and to_aim <= drop_km:
+                    self.state = "drop"; thr.idle(acts)
+                    events.append(f"landing: release at {alt:.0f} ft, {kt:.0f} kt, {to_aim:.2f} km to the aim point (drop {drop_km:.2f} km)")
+                elif alt > self.REL_MAX_ALT and to_aim <= LP.drop_distance_km(self.REL_MAX_ALT, kt, False, self.DROP_PITCH, stall) - 0.3:
+                    return self._around(f"too high to release: {alt:.0f} ft with {to_aim:.2f} km to the aim point", state, ctx)
+                # --- the stable gate (once): early and cheap
+                if not self.gate_done and to_aim <= self.GATE_KM:
+                    self.gate_done = True
+                    ramp_g = min(self.far_alt, self.H_REL + self.RAMP_FT_PER_KM * max(0.0, to_aim - LP.drop_distance_km(self.H_REL, kt, False, self.DROP_PITCH, stall)))
+                    bad = [t for t, c in ((f"{alt:.0f} ft against a ramp of {ramp_g:.0f}", alt > ramp_g + self.GATE_ALT_OVER),
+                                          (f"{kt:.0f} kt", kt > self.GATE_KT), ("gear up", bool(f.flags & GEAR_UP)),
+                                          (f"{xt:+.0f} units off the centreline", abs(xt) > self.GATE_XT)) if c]
+                    if bad and self.state == "approach":
+                        return self._around("not stable at " + f"{to_aim:.1f} km: " + ", ".join(bad), state, ctx)
+            if self.state == "approach":
+                ramp = self.H_REL + self.RAMP_FT_PER_KM * (to_aim - LP.drop_distance_km(self.H_REL, kt, False, self.DROP_PITCH, stall))
+                alt_tgt = max(self.H_REL, min(self.far_alt, ramp))
+                on_ramp = self.H_REL < ramp < self.far_alt
+                vs_ref = -self.RAMP_FT_PER_KM * kt * LP.KT_KM_PER_S if on_ramp else 0.0     # ft per game s along the ramp
+                if alt > self.far_alt + 30 and not on_ramp: vs_ref = -4.0                    # high at entry: come down gently
+                vs_g = None if vs is None else vs / g
+                pitch_cmd = LP.aoa_deg(kt, stall) + self.KP * (alt_tgt - alt) + (self.KD * (vs_ref - vs_g) if vs_g is not None else 0.0)
+                out["sink_guard"] = alt > self.SINK_GUARD_MIN_ALT
+            else:
+                pitch_cmd = self.DROP_PITCH
+            pitch_cmd = max(self.PITCH_MIN, min(self.PITCH_MAX, pitch_cmd))
+            # pitch_deg on EVERY tick, not only the tap ticks: between taps AltitudeHold ran and pulled the plane back to the leg's 300 ft (runs 3 and 4,
+            # 2026-11-09). Not alt_hold=False: that also stops the SpeedHold (loops.py), and run 5 flew the whole approach at 50 % and 248 kt.
+            if "pitch_deg" not in out and alt > 0: out["pitch_deg"], out["pitch_tol"] = state.att.pitch, self.P_TOL     # zero error: no tap
+            err = pitch_cmd - state.att.pitch
+            if abs(err) > self.P_TOL and now >= self.next_tap and alt > 0:
+                out["pitch_deg"] = state.att.pitch + (err if err > 0 else err * self.DOWN_TAP_SCALE)
+                out["pitch_tol"] = self.P_TOL
+                self.next_tap = now + self.TAP_GAP_S + min(0.5, abs(err) / (5.6 if err > 0 else 2.4))
             if alt < 60 and abs(state.att.roll) > 8 and abs(xt) <= 5: out["want"] = hdg   # aligned: wings level first
-            sinking = self.IDLE_SINK_MAX is not None and vs is not None and vs < -self.IDLE_SINK_MAX
-            if 0 < alt < (self.LOW_IDLE_ALT if sinking else self.IDLE_ALT) and not self.idled and not self.short:
-                thr.idle(acts); self.idled = True
-            if alt == 0: thr.idle(acts); self.state = "rollout"
-            elif ((to_aim < -self.GA_PAST_UNITS / K and alt > 20) or (alt < 80 and abs(xt) > self.GA_XTRACK)
-                  or (self.HIGH_FT is not None and 0 < to_aim < self.HIGH_KM and alt > self.HIGH_FT)
-                  or (self.short and alt < self.GA_SHORT_ALT and reach < to_box - self.GA_SHORT_KM + self.SHORT_MARGIN_KM)):
-                thr.max(acts); self.state = "go-around"
-                why = (f"{-to_aim:.2f} km past the aim point at {alt:.0f} ft" if to_aim < -self.GA_PAST_UNITS / K
-                       else f"{xt:+.0f} units off the centreline at {alt:.0f} ft" if alt < 80 and abs(xt) > self.GA_XTRACK
-                       else f"predicted touchdown {reach:.2f} km ahead, the box starts {to_box:.2f} km ahead ({alt:.0f} ft)" if self.short and not (0 < to_aim < self.HIGH_KM and alt > self.HIGH_FT)
-                       else f"too high on short final: {alt:.0f} ft with {to_aim:.2f} km to the aim point")
-                if self.LOG_GO_AROUND: events.append(f"landing go-around: {why}, {spd:.0f} kt")
+            if alt == 0 or (self.carrier and alt <= 0):
+                thr.idle(acts); self.state = "rollout"
+                for k in ("pitch_deg", "pitch_tol", "thr_floor"): out.pop(k, None)
+            elif self.state == "approach" and ((alt < 80 and abs(xt) > self.GA_XTRACK)):
+                return self._around(f"{xt:+.0f} units off the centreline at {alt:.0f} ft", state, ctx)
+            elif to_aim < -self.GA_PAST_UNITS / K and alt > 20:
+                return self._around(f"{-to_aim:.2f} km past the aim point at {alt:.0f} ft", state, ctx)
         if self.state == "rollout":
             out.update(alt_hold=False, roll_hold=False)
             want_toggle(acts, state, Action.BRAKES_TOGGLE, True)
             if spd <= 1: self.state = "stopped"; out["done"] = True
+        ga_low = False
         if self.state == "go-around":
-            out.update(alt=500, vs_max=10.0); want_toggle(acts, state, Action.GEAR_TOGGLE, True)
-            if alt > 400: out["done"] = True
+            ga_low = alt < self.GA_SAFE_FT
+            for k in ("vs_target", "pitch_ctl", "deadband", "alt_cap", "vs_max", "no_thr_up"): out.pop(k, None)   # the final's glide settings
+            if ga_low: out.update(want=hdg, alt=500 + self.deck, vs_target=self.GA_CLIMB_VS, pitch_ctl=True)
+            else: out.update(alt=500 + self.deck, vs_max=10.0)
+            out["sink_guard"] = True
+            out["throttle_max"] = True      # full power every tick (Loops.full_power), not only the THROTTLE_MAX on entry
+            # gear up only once it is really climbing: retracted at 28 ft while still sinking, the carrier go-around touched the deck
+            # gear-up (crash code 5, nav 1793725971, 2026-11-03). Wheels down it is just a bolter.
+            if alt > self.GA_GEAR_ALT and self.hist_vs is not None and self.hist_vs > 0: want_toggle(acts, state, Action.GEAR_TOGGLE, True)
+            if alt > self.GA_DONE_FT:
+                self.go_arounds += 1
+                if self.go_arounds > self.MAX_GO_AROUNDS:
+                    out["done"] = True
+                    if self.MAX_GO_AROUNDS: events.append(f"landing: {self.go_arounds - 1} circuits flown - handing back")
+                else:
+                    self.state = "circuit"; self.leg, self.tries = "out", 0
+                    self.side = 1 if xt >= 0 else -1
+                    events.append(f"landing: circuit {self.go_arounds} of {self.MAX_GO_AROUNDS} - {self.CIRCUIT_KM:.0f} km out for a new approach")
             elif self.GA_EJECT and 0 < alt <= self.EJECT_ALT and self.hist_vs is not None and self.hist_vs < -self.EJECT_SINK and not f.rwy_box:
                 acts.append(Action.EJECT); events.append(f"landing: going down at {alt:.0f} ft, {self.hist_vs:.1f} ft/s outside the box - EJECT (level first)")
+        if self.state == "circuit":
+            out.update(alt=self.CIRCUIT_FT + self.deck, vs_max=10.0, sink_guard=True, rate_cap=self.CIRCUIT_RATE)
+            want_toggle(acts, state, Action.FLAPS_TOGGLE, False)
+            if alt > self.GA_GEAR_ALT: want_toggle(acts, state, Action.GEAR_TOGGLE, True)
+            thr.set(self.APPROACH_KT)
+            a_dw = self.CIRCUIT_KM + self.CIRCUIT_OUT_KM
+            if self.leg == "out":
+                out["want"] = bearing(p, self._axis(a_dw, self.side * self.CIRCUIT_OFFSET_KM))      # fly out to the downwind point
+                if to_aim >= a_dw - 1.0: self.leg = "in"; events.append("landing: circuit - turning in")
+            else:                                                  # "in": the centreline law (cap 45 deg) from the downwind side
+                out["want"] = want
+                aligned = abs(xt) <= self.CIRCUIT_XT and abs(wrap(hdg - self.rwy)) <= self.CIRCUIT_HDG
+                aligned = aligned and spd <= self.GATE_KT + 10          # slow enough to configure: run 5 began its approaches at 243-248 kt, gear up, and failed the gate
+                if aligned and to_aim >= self.GATE_KM + 2.0:
+                    self.state = "approach"; self.far_alt = None; self.gate_done = False
+                    self.hist, self.stall_f, self.next_tap = [], None, 0.0
+                    events.append("landing: circuit done - new approach")
+                elif to_aim < self.GATE_KM + 2.0:                  # turned in too late to be aligned: out again
+                    self.tries += 1
+                    if self.tries >= self.CIRCUIT_TRIES: out["done"] = True; events.append("landing: could not line up after the circuit - handing back")
+                    else: self.leg = "out"; events.append(f"landing: not lined up at {to_aim:.1f} km ({xt:+.0f} units) - circuit again")
         if out.get("done"): self.done = True
-        if self.state == "go-around": out.pop("pitch_floor", None); out.pop("thr_floor", None)
+        if self.state == "go-around":
+            out.pop("pitch_floor", None); out.pop("thr_floor", None)
+            if ga_low: out["pitch_floor"] = self.GA_PITCH_FLOOR
         out["banner"] = (f"  AUTO LANDING: {self.state}   aim {to_aim:5.2f} km   centreline {xt:+.0f} units (box +-5)"
                          f"   roll {state.att.roll:+.0f}   gear {'up' if f.flags & GEAR_UP else 'down'}"
                          f"   flaps {'down' if f.flags & FLAPS else 'up'}   box {f.rwy_box}")
         return command_of(out, events=events, actions=acts, speed_kt=thr.speed_kt)
+
+    def _around(self, why, state, ctx):
+        """Start a go-around now: the go-around state (full power, climb-out by pitch, circuit) runs this very tick."""
+        self.state = "go-around"
+        if self.LOG_GO_AROUND: self._carry.append(f"landing go-around: {why}")
+        return self.step(state, ctx)

@@ -42,6 +42,8 @@ FLAGS = ds(0x684C)                               # u16 bits below
 GEAR_UP, FLAPS, BAY, BRAKES, ECM, IRJ = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 LOCKED = ds(0x5526)                              # u16 locked ground target (target table index)
 OPP = ds(0x4EF0)                                 # u16 opponent level 0 Green .. 3 Elite
+WAR = ds(0x4EF2)                                 # u16 rules of engagement = gameData+0x3A: 0 Cold War, 1 Limited, 2 Conventional
+STALL = ds(0x9B82)                                # u16 stall speed kt (varies with load: 79-135 flaps down)
 RWY_BOX = ds(0x5534)                             # runway-box test result (nonzero = inside)
 PROJ = ds(0x53FC)                                # projectile slots, 0x18 each; 0-7 enemy, 8-11 player
 PROJ_SZ = 0x18
@@ -87,6 +89,8 @@ GRID = ds(0x85FC)                                # 16 x 16 territory cell bytes
 
 # Gun (FINDINGS "Guns", flight-tested 2026-10-18/19; gun_probe.py's names)
 FRAME_SCALE = ds(0x4EFC)                         # u16 fs: bullet speed 112 // fs units a frame
+GUN_IMPACT = (ds(0x94EA), ds(0x94F6), ds(0x94FC))   # u16 x, y (waypoint units), i16 alt of the last bullet ground impact (alt < 0 = the impact); written only while GUN_KILL_CD <= 0
+GUN_KILL_CD = ds(0x6C54)                         # u16 frames of cooldown after a gun kill (set to 8)
 GUN_SLOTS = ds(0x855E)                           # u16 bullet slot count = clamp(2 fs, 3, 16)
 UNITS_XY = ds(0x94EE)                            # u16 player X in units (64 per km); Y at +0x10 (ds:94FE)
 UNITS_Y = ds(0x94FE)

@@ -95,15 +95,15 @@ def _d_state(r):
 
 def _r_flight(o):
     return [(A.PITCH + o, 4), (A.FLAGS + o, 2), (A.LOCKED + o, 2), (A.OPP + o, 2), (A.RWY_BOX + o, 2),
-            (A.THROTTLE + o, 1), (A.STATION + o, 2), (A.LOADOUT + o, 16), (A.HUD_LOCK + o, 2), (A.FUEL + o, 2)], _d_flight
+            (A.THROTTLE + o, 1), (A.STATION + o, 2), (A.LOADOUT + o, 16), (A.HUD_LOCK + o, 2), (A.FUEL + o, 2), (A.WAR + o, 2), (A.STALL + o, 2)], _d_flight
 
 
 def _d_flight(r):
-    pr, f, lk, op, bx, th, st, lo, hl, fu = r
+    pr, f, lk, op, bx, th, st, lo, hl, fu, wr, sl = r
     pitch, roll = struct.unpack("<hh", pr)
     return dict(pitch=pitch * 360 / 65536, roll=roll * 360 / 65536, flags=_u16(f), locked=_u16(lk), opp=_u16(op),
                 box=_u16(bx), throttle=th[0], station=_u16(st) & 3,
-                loadout=[struct.unpack_from("<HH", lo, 4 * i) for i in range(4)], hud_lock=_u16(hl), fuel=_u16(fu))
+                loadout=[struct.unpack_from("<HH", lo, 4 * i) for i in range(4)], hud_lock=_u16(hl), fuel=_u16(fu), war=_u16(wr), stall=_u16(sl))
 
 
 _STATUS_WORDS = [A.CLOCK, A.FUEL, A.DMG_BITS, A.DMG_COUNT, A.VIS_IDS, A.RADAR_IDS, A.ALERTED, A.EMV_W, A.THREAT_COLOR,
@@ -269,6 +269,14 @@ def read_gun(db):
     """(rounds, frame scale, bullet slots)."""
     o = find_offset(db)
     return tuple(_u16(v) for v in _peek_many(db, [(A.GUN_ROUNDS + o, 2), (A.FRAME_SCALE + o, 2), (A.GUN_SLOTS + o, 2)]))
+
+
+def read_gun_impact(db):
+    """(x, y, alt, cooldown) of the last bullet ground impact (ds:94EA / 94F6 / 94FC, alt signed) and the kill cooldown (ds:6C54). On demand (the
+    gun phase asks for it): not in READERS, so the snapshot and the golden dict readers are unchanged."""
+    o = find_offset(db)
+    x, y, a, cd = _peek_many(db, [(A.GUN_IMPACT[0] + o, 2), (A.GUN_IMPACT[1] + o, 2), (A.GUN_IMPACT[2] + o, 2), (A.GUN_KILL_CD + o, 2)])
+    return _u16(x), _u16(y), struct.unpack("<h", a)[0], _u16(cd)
 
 
 def read_site_records(db):

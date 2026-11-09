@@ -39,7 +39,7 @@ GOLD = {
     '1792546698-None': '769eff7f693225d3',
     '1792715432-None': '742220200954daf5',
     '1792609731-150': '80702eaa0de43f71',
-    'synthetic-auto': 'fafae670fa40d831',
+    'synthetic-auto': '675623d1f4d3058a',   # 2026-11-08: the speed-first Landing (AoA pitch, computed release; docs/design/landing_redesign.md). Before: 2026-11-07: the go-around tick drops the final's alt_cap / vs_target -18 / pitch_ctl, and carries throttle_max (full power)
     'synthetic-strafe': '4372e5e4f7a62fb9',
     'synthetic-handover': '0ccc17f84ed0097e',
 }
@@ -242,7 +242,9 @@ def _synthetic(tmp_path, args, strafe=(), n=400, dy=10.0, fuel_at=None):
     return rec, new
 
 
-def test_arbiter_synthetic_auto(tmp_path, egame):
+def test_arbiter_synthetic_auto(tmp_path, egame, monkeypatch):
+    from f19.pilot.phases import Landing
+    monkeypatch.setattr(Landing, "MAX_GO_AROUNDS", 0)     # this straight-line world can't fly a circuit: the old hand-back path
     rec, new = _synthetic(tmp_path, {}, n=1500, fuel_at=300)
     assert {"fighter", "missile", "terrain_escape", "attack", "landing"} <= rec.behaviors, rec.behaviors
     assert "attack" in rec.phases and rec.phases[-1] in ("handover", "landed"), rec.phases
@@ -260,3 +262,5 @@ def test_arbiter_synthetic_handover(tmp_path, egame):
     rec, new = _synthetic(tmp_path, dict(auto=False), n=1500)
     assert rec.phases[-1] == "handover" and not new.modes.hdg and new.modes.alt is None
     _check("synthetic-handover", rec.digest)
+
+

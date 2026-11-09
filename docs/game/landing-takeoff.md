@@ -50,7 +50,7 @@ Landing mode m = gameData+0x40 (0 No Crashes, 1 Easy, 2 Realistic). ds:684C bits
   the ground") if kt > 50, except No Crashes with damage <= 4 and fuel left.
 - **Safe Landing:** in the box, kt <= 1, friendly base (flags & 0x500, not 0x800) for fs frames -> end code 0.
   Type-4 landing missions: "Cargo delivered" if this base is the block's target, before the deadline.
-- Carrier wire (0x41a2): deck altitude, kt > 80, 16-20 units along the deck from the centre, heading within 45 deg.
+- Carrier wire (0x41a2): deck altitude, kt > 80, 16-20 units along the deck from the centre, heading within 45 deg. (2026-11-03: decoded further - it is 16-20 units SHORT of the record in the takeoff direction and zeroes the velocity; see "Carriers" at the end.)
 - END crash codes (commData+0x28): 1 ground, 2 hill, 3 fuel, 4 missiles, 5 runway cartwheel, 6 ejection failed.
   END.EXE has no "tire"/"careened" text in this build.
 - Rollout with brakes and idle (simulated): Realistic 150 kt stops in 0.84 km (below 50 kt after 0.73), 180 kt 1.15 km;
@@ -285,3 +285,103 @@ start, 173 kt / 155 ft five seconds after release), the user's account of the ca
 - **Landing numbers (`Landing.CARRIER`, guesses):** aim 17 units short of the record (13 units = 0.2 km past the box start, at the wire window), 130 kt, go-around when 14 units past the aim and still above
   20 ft, 6 units off the centreline below 80 ft, predicted-short margin 0.08 km. The sink limit on a carrier is double (256) so a firm touchdown survives; the box is the problem, not the sink.
 - **Untested:** all of it in the air - the takeoff order, whether the brakes flag reads set at the start, whether 0.2 km past the start leaves room to stop, whether the wire catches at all, Easy/Realistic differences.
+- **First live carrier takeoff (2026-11-03, NC, USS Kennedy, `fly --auto`, nav 1793720127, memlog 1793720142; Veteran not recorded): worked.** Setup, roll and rotate ran in the order
+  power -> flaps -> brakes off; 0 -> 131 kt in ~5.5 s, off the deck at ~173 kt, `takeoff done` at game t 33 s. The brake flag did read set at the start. Overshoot: the climb peaked at 927 ft / 315 kt against the
+  700 ft hold (about +230 ft, recovering by ~55 s). The run was stopped on purpose after the climb-out; the landing is still unflown.
+- **First live carrier landing (2026-11-03, NC, USS Kennedy, Veteran not recorded; user lined the plane up 24 km out at 530 ft, then `fly --auto --land-now`, route.json of the plan): landed and stopped on the deck.**
+  Touchdown at y 3327 (the record is 3328; aim was 3342), 113 kt, alt 128 = the deck; brakes stopped it in ~0.3 km at y 3307 (box end 3298), `box 1`, `landing stopped`. Centreline held within a few units from 20 km.
+  The plane was still ~25 ft up at the wire window (y 3344-3348), so **the wire was not tested**. Earlier tries: (1) `--land-now` from 24 km but 12-17 km off the axis never lined up (aborted before the gear);
+  (2) aim 17 units / 130 kt: on the glide line to ~10 ft, then `short` (level + 15 kt) floated it 0.25 km past the aim -> go-around at 33 ft. Settings now: aim 14 units short, 120 kt target (flew 131-133 at 30 ft), carrier `short` = sink 5 ft/s
+  and +5 kt instead of level and +15 kt. One landing only; the `short` rule still fired once (279 ft). Rollout margin is thin (9 units of 60 left); a faster or longer touchdown would have gone off the end above 50 kt.
+
+- **Carrier landing crash 2026-11-03 (NC, Severomorsk, Veteran; nav 1793725971 / memlog 1793725986; route plan nc_severomorsk_1103_1127):** full autopilot flight
+  (no manual line-up), fixes written, NOT re-flown. Established from the nav CSV and the last memlog snapshots.
+  * Cause of the crash: the plane arrived **41 ft above the deck at the aim point at 136 kt** (target 120) and floated; at 0.31 km past the aim (28 ft) the go-around
+    fired, and the go-around **retracted the gear at once** (`want_toggle(GEAR_TOGGLE, True)` with no height or climb test). The plane was still sinking
+    (4-5 ft/s), touched the deck 2 s later with the gear up: ds:684C bit 0x01 set (flags 0x2002 -> 0x2003), i.e. crash code 5 (gear up, `m > 0`). Same defect on
+    any field; it just had not met a go-around this low.
+  * Why it was high and fast: `THR_FLOOR` (40 %) raises the throttle to the floor whatever the speed (loops.py `thr_floor`), and below 160 kt it applied all the
+    way down. 40 % holds ~136 kt here, so the 120 kt `FINAL_KT` was never reached (121 kt at 3.4 km, 136 kt at the aim point) and the fast plane could not sink onto
+    the line (30 ft over it at the aim point). Entry was also messy (195 kt at 22 km, down to 101 kt at 8.5 km, close to the flaps-down stall of 90).
+  * Fixes: go-around raises the gear only above `GA_GEAR_ALT` (100 ft) and climbing (`hist_vs > 0`); the carrier uses `THR_FLOOR = 25`.
+  * Untested: whether 25 % holds 120 kt without the sink running away (watch: speed under 110 kt, sink above 10 ft/s), and a gear-down go-around on the deck
+    (should be a bolter: 135 kt, max power, ~0.4 km of deck left). Not addressed: the slow 101 kt dip at 8.5 km on entry.
+
+## Go-around: circuit and a new approach (2026-11-07)
+
+Live, Veteran, Rhein-Main (nav 1794021190, the first mission-loop flight): the landing went around at 79 ft, 19 units off the
+centreline, 158 kt, and at 405 ft the Landing phase reported done, so the arbiter switched to `handover` and released the plane.
+That was by design for a human; the loop flies unattended. `Landing` now flies a circuit above GA_DONE_FT (400): flaps up, gear up,
+500 ft, approach speed, to a turn point 12 km out on the approach side of the centreline (the approach fix, 20 km, costs too much
+fuel to go back to), then a fresh approach with the short / idle latches cleared; after MAX_GO_AROUNDS (3) it hands back as before.
+Tested on synthetic states only. **Not flown**: the turn back at 500 ft, the intercept from the turn point (35 deg cap from >4 km),
+fuel for a circuit, carriers.
+
+## Go-around crash, pilot KIA (2026-11-07, loop run 1107_134356; CE, Veteran, Gutersloh; nav 1794077084, memlog 1794077098)
+
+Live, hands off (the mission loop): both photos taken, then the landing went around at 65 ft (-21 units off the centreline, 147 kt)
+and flew into the ground 18 s later at 449 kt, full power, the whole time in the `go-around` state (it never reached GA_DONE_FT,
+so the circuit added that day played no part). From the nav csv:
+- The go-around's `vs_max 10` made the altitude hold press nose **down** at 60 ft (vs +18) and 107 ft (vs +18) while the speed ran
+  from 150 to 300 kt; the climb stalled at 118-138 ft.
+- The centreline law was still steering (want 174, heading 183: a 9 deg turn and the bank with it) at under 150 ft.
+- From 138 ft it sank at up to -37 ft/s; the only response was two single `up` taps (3029.9 s, 3033.0 s). SinkGuard, which pulled the
+  same flight up from 104 ft en route (t 2576), does not run in the landing phase. No eject (GA_EJECT needs alt <= EJECT_ALT and the sink).
+- Result: crash, END, pilot status 2 (KIA). The loop's END driver handled the crash path (enter, enter, `down` on Review Mission,
+  enter, enter -> roster in 5 keys) and stopped on the KIA check.
+Fix written the same day (NOT flown): below GA_SAFE_FT 300 the go-around flies by pitch (`pitch_ctl`, vs_target +20 ft/s, pitch never
+under +6 deg), wings level on its own heading, the final's glide settings dropped (the old go-around tick still carried alt_cap 56 ft and
+vs_target -18 with pitch_ctl), and `Command.sink_guard` lets SinkGuard take the stick in the go-around and the circuit. The SinkGuard model
+(tests/unit/pilot/test_sink_guard.py) recovers this crash's worst point (109 ft, -24 ft/s, ~400 kt). The pilot record was set back to
+Active in ROSTER.FIL and START's memory at the user's request (backup in F19_DATA/saves).
+
+## Go-around fix, first live flight: the guard held the stick with the throttle at 40 %, pilot KIA again (2026-11-07, loop run 1107_160417; CE, Veteran, Gutersloh; nav 1794085540)
+
+Live, hands off, with the climb-out fix above:
+- **Go-around 1, 20 km out** (75 ft, -10 units, 170 kt, near the approach fix: the plane had sunk to 75 ft that far out; why is not checked):
+  SinkGuard took it at once (vs -24 ft/s, 3.1 s to the ground) and cleared at 74 ft climbing 25 ft/s; the climb-out passed 400 ft and the
+  circuit started. The 12 km turn point lay AHEAD of the plane (the circuit assumes a go-around past the runway), reached in 8 s.
+- **Go-around 2, short final** (78 ft, +18 units, 148 kt, after two "short" latches): the guard cleared once, then took the stick again at
+  3089 s (68 ft, -14 ft/s) and **never let go**: while it recovers, the speed hold is off, so the throttle stayed at the final's 40 % floor.
+  At 105-114 kt and 40 % the plane could only hold 30-60 ft in a slow sink, never the guard's exit (+4 ft/s at 60 ft). It flew away
+  straight for ~170 s and hit the ground 21 km past the runway at 16 ft MSL. Pilot KIA (status 2).
+- Fix needed: the guard (and the go-around) must command full power while recovering; the go-around should keep THROTTLE_MAX every tick, not
+  only on entry; and the guard needs an exit or a power rule for a slow, level, low state.
+
+- **2026-11-07, fix for the run 3 crash (offline-tested only).** `Loops.full_power` taps Shift+= while the throttle reads under 95 %,
+  at most every 2 s, in the landing phase only, whenever the sink guard is recovering and on every tick of a landing go-around (the go-around now sets
+  `Command.throttle_max`; the speed hold stands aside while it does). In the landing phase `SinkGuard` also hands back after `STUCK_S` = 8 s of recovery once
+  the sink has stopped (vs >= 0), even below `EXIT_ALT`, and re-arms straight away if the plane sinks again. Tests:
+  `tests/unit/pilot/test_sink_guard.py` (full power while recovering, stuck exit, go-around power without the guard). Route / attack recoveries are unchanged (their replay digests are identical). Untested live.
+
+- **2026-11-07 loop run 4 (CE, Veteran, `f19.cli.loop --missions 2 --no-sa14 --from-roster`): two missions flown and landed hands off.**
+  Both flights of the Cottbus/Mittenwalde photo mission landed at Gutersloh with no go-around (the "short" power + level correction at ~300 ft
+  was enough), so the go-around power fix above is still **untested live**. **Answers the 2026-11-02 open question:** after a *landing* the game
+  does NOT go to END.EXE on its own - it waits for a key on the landed screen. `fly` lingered the full 180 s both times (the game looked frozen
+  to the user), then the loop's `space` x2 left the landed screen and END ran (8 keys to the roster each time). Fix to make: after a landing
+  `--exit-on-done` should exit at once (an eject still lingers: the game moves on by itself there).
+
+- **2026-11-08 loop crash, long float off the runway end (CE, Veteran, Gutersloh southbound; nav 1794159545, memlog 1794159560;
+  established from the nav CSV against the box rule above).** Both photos done, 907 km mission. At 4758 s the `short` rule fired
+  (223 ft, 146 kt, sink 15) and levelled the plane: it then held 80 ft over the box start (y 19054, 4775 s) at 145 kt (FINAL_KT 135 +
+  SHORT_THR_KT 15), crossed the aim point (y 19116) at ~45 ft and the base record (19136) at 37 ft, sinking only 4-6 ft/s, and touched
+  down at y 19195 - 5 units before the box end (19200) - at 132 kt, then left the box above 50 kt: crash code 1, pilot KIA.
+  No go-around: the "past the aim" gate is GA_PAST_UNITS 80 = the box end itself, and needs alt > 20 ft; the plane was below 20 ft
+  by then. Gaps: (1) nothing ends the `short` level-off once the plane is over the box; (2) no long-landing gate - touching down with
+  less than the rollout left (~0.6-0.8 km from 130-145 kt) should be a go-around while there is still height. Not fixed yet.
+
+## Human landings, recorded 2026-11-08 (Leck northbound, 26 km save, 694 ft / 279 kt; landing mode not recorded)
+
+Five landings flown by hand, recorded read-only at 10 Hz (`research/scripts/record_landing.py`, data in `F19_DATA/dumps/landing_human/`). All five
+stopped in the box. Touchdown 0.48-0.80 km before the base record (0.2-0.5 km into the box, which starts 1.0 km before it), 81-101 kt, `ds:9E90` sink
+20-35 per step (Realistic limit 64: **no flare**), airbrake in the last 50-120 ft, idle at 60-80 ft, rollout 0.14-0.48 km, centreline within 3 units.
+Final: flaps down from the start, ~300 ft level at 40 % from ~16 km, gear at 150-160 kt (d 4-8 km), 140-160 kt on final, then a drop of ~200 ft/km from d ~2 km.
+The autopilot's good landings touch down at 116-122 kt. Analysis, the two latest crashes and the redesign proposal: `docs/design/landing_redesign.md`.
+Crashes 2026-11-08: 15:49 (nav 1794166567) dove from 261 ft at hand-over, 19 km short, speed target 170 with flaps up and no vertical plan; 13:58 (nav 1794159545) see above.
+
+CORRECTION 2026-11-08 (sink law): the 2026-11-01 note that `3.375 kt sin(pitch - AoA)` gives more sink per degree than seen is resolved: the recorded
+`ds:9E90` equals **1.69 x kt x sin(pitch - AoA)** (rms 0.35 over 4,500 samples from five human landings, `docs/design/landing_redesign.md` section 5), so the
+touchdown limit `m * sink > 128` allows kt*sin(pitch - AoA) up to 38 (Realistic) / 76 (Easy), not 19 / 38. Human touchdowns used 20-35 ft per step, about half the Realistic limit.
+Also: the pilot ran accelerated time until ~7 km out in those recordings; per-real-second rates measured there are not normal-speed rates.
+Crash replays 2026-11-08 (`docs/design/landing_redesign.md` section 6): the 15:49 dive is a pitch deficit (level flight needs pitch = AoA, 3.7 deg at 253 kt to 7.0 deg at 181 kt flaps up; flown 1.6-3.2),
+the 13:58 float is 40 % power left on (equilibrium 145 kt gear + flaps down). Both reproduce in `research/landing_sim.py`.

@@ -255,7 +255,7 @@ class AltitudeHold:
         alt, spd = state.alt_ft, state.speed_kt
         vs_max = cmd.vs_max if cmd.vs_max is not None else self.VS_MAX
         press, vs = "", None
-        if hold_alt is None or cmd.alt_hold is False: return press, vs
+        if hold_alt is None or cmd.alt_hold is False or cmd.pitch_deg is not None: return press, vs     # pitch_deg: the phase flies the pitch itself (GunAttack, Landing)
         # vertical speed over the last ~1.5 s; no estimate -> no press (2026-10-17: a stale 0 flew into the ground)
         self.hist.append((now, alt)); self.hist = [h for h in self.hist if h[0] >= now - 1.5]
         span = self.hist[-1][0] - self.hist[0][0]

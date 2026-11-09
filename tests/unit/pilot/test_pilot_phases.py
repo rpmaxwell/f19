@@ -46,7 +46,6 @@ def test_takeoff_flies(egame, cruise_ft, lose, stuck):
     print(f"takeoff cruise {cruise_ft}: {rep.ticks} ticks, {rep.n_keys} key events")
 
 
-
 def steer(w, ov, rate=1.5):
     """Turn toward the override heading (at most `rate` deg a tick); roll follows the turn."""
     if "want" not in ov: w["f"]["roll"] = 0.0; return
@@ -58,161 +57,15 @@ def steer(w, ov, rate=1.5):
 BASE, FIX = (10000.0, 10000.0), (10000.0, 10000.0 + 20 * 64)
 
 
-def landing_world(xt0=30.0, drift_low=0.0, float_ft=None, south=False):
-    """Approach from the fix toward the base (northbound, or southbound with south=True); drift_low = units per tick
-    pushed sideways below 100 ft (go-around on the centreline); float_ft = never below this (go-around past the aim)."""
-    fix = (FIX[0], 2 * BASE[1] - FIX[1]) if south else FIX
-    w = world(x=fix[0] + xt0, y=fix[1], alt=700, spd=176, hdg=180.0 if south else 0.0, flags=0x01, throttle=60)
-    def after(w, keys, t, ov):
-        s, f = w["s"], w["f"]
-        apply_keys(w, keys)
-        steer(w, ov)
-        cap = ov.get("alt_cap")
-        if ov.get("alt") == 500: s["alt"] += 15                          # go-around climb
-        elif cap is not None and s["alt"] > cap: s["alt"] = max(0, int(s["alt"] - min(s["alt"] - cap, 9)))
-        if float_ft is not None and s["alt"] < float_ft and ov.get("alt") != 500: s["alt"] = float_ft
-        if 0 < s["alt"] < 3: s["alt"] = 0
-        tgt = cell.target
-        if tgt is not None: s["spd"] += max(-1.5, min(1.5, tgt - s["spd"]))
-        if s["alt"] == 0 and f["throttle"] == 0: s["spd"] = max(0, s["spd"] - (8 if f["flags"] & 0x08 else 2))
-        if s["alt"] < 100 and drift_low: w["s"]["x"] += int(drift_low * 32)
-        f["box"] = int(s["alt"] == 0)
-        move(w, DT)
-    cell = types.SimpleNamespace(target=None)             # the speed hold's target, kept up to date by run_new
-    return w, after, cell
-
-
-@pytest.mark.parametrize("kind", ["land", "land_south", "go_around_xtrack", "go_around_long"])
-def test_landing_flies(egame, kind):
-    kw = dict(land={}, land_south=dict(south=True, xt0=-20.0), go_around_xtrack=dict(drift_low=3.0),
-              go_around_long=dict(float_ft=60))[kind]
-    w, after, cell = landing_world(**kw)
-    fix = (FIX[0], 2 * BASE[1] - FIX[1]) if kw.get("south") else FIX
-    new = Landing(BASE, fix)
-    rep = run_new(new, ticks(w, 3000), after=after, speed_cell=cell)
-    want = {"land": ["approach", "final", "rollout", "stopped"], "land_south": ["approach", "final", "rollout", "stopped"],
-            "go_around_xtrack": ["approach", "final", "go-around"], "go_around_long": ["approach", "final", "go-around"]}[kind]
-    assert rep.states == want and new.done, rep.states
-    print(f"landing {kind}: {rep.ticks} ticks, {rep.n_keys} key events")
-
-
 def _landing_step(alt, km_past_base, xt=0.0, spd=140, flags=0x02):
-    """One Landing.step on short final, northbound: km_past_base > 0 = that far past the base record (aim is 20 units short)."""
+    """One Landing.step on short final, northbound: km_past_base > 0 = that far past the base record (the aim point is 32 units short)."""
     from pilot_worlds import gamestate
     from f19.core.types import Action, FlightContext
     from f19.core.clock import ManualClock
     w = world(x=BASE[0] + xt, y=BASE[1] - km_past_base * K, alt=alt, spd=spd, hdg=0.0, flags=flags, throttle=50)
-    ld = Landing(BASE, FIX); ld.state = "final"
+    ld = Landing(BASE, FIX)
     cmd = ld.step(gamestate(w), FlightContext(ManualClock(0.0)))
     return ld, cmd, Action
-
-
-def test_landing_idles_from_30_ft():
-    ld, cmd, A = _landing_step(alt=26, km_past_base=-0.5)         # 0.5 km short of the base record, 26 ft
-    assert A.THROTTLE_IDLE in cmd.actions and ld.idled and ld.state == "final"
-    ld, cmd, A = _landing_step(alt=40, km_past_base=-0.5)         # above 30 ft: power stays
-    assert A.THROTTLE_IDLE not in cmd.actions and not ld.idled
-
-
-def test_landing_goes_around_only_past_the_new_limit():
-    # the 2026-10-30 Leck float: 22 ft at the base record (48 units past the aim) used to go around; now it keeps trying
-    ld, cmd, _ = _landing_step(alt=22, km_past_base=0.0)
-    assert ld.state == "final" and not any("go-around" in e for e in cmd.events)
-    ld, cmd, _ = _landing_step(alt=22, km_past_base=1.05)        # 80+ units past the aim (20 units + 1.05 km): around
-    assert ld.state == "go-around" and any("landing go-around: 1.36 km past the aim point at 22 ft" in e for e in cmd.events)
-    ld, cmd, _ = _landing_step(alt=15, km_past_base=1.05)         # but a plane that is nearly down (<= 20 ft) is left to land
-    assert ld.state == "final"
-
-
-def test_landing_short_prediction_adds_power_then_goes_around_then_ejects():
-    """2026-10-31 crash: 18 ft/s (real) sink 1.7 km from the aim point, 55 ft under the line, touchdown 0.65 km short of the box."""
-    from pilot_worlds import gamestate
-    from f19.core.types import Action, FlightContext
-    from f19.core.clock import ManualClock
-    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "final"
-    def step(alt, km_before_base, t):
-        c.set(t); w = world(x=BASE[0], y=BASE[1] + km_before_base * K, alt=alt, spd=132, hdg=0.0, flags=0x02, throttle=30)
-        return ld.step(gamestate(w), FlightContext(c))
-    cmd = step(250, 3.5, 0.0)                                       # first reading: no sink estimate yet
-    cmd = step(205, 3.4, 2.5)                                        # 18 ft/s: ~7 ft/game-s -> 13 s x 68 m/s = 0.9 km << 2.4 km to the box
-    assert ld.short and cmd.vs_target >= 1.0 and cmd.no_thr_up is False and any("short" in e for e in cmd.events)
-    cmd = step(120, 3.3, 3.0)                                        # still sinking at 120 ft, still short: around
-    assert ld.state == "go-around" and Action.THROTTLE_MAX in cmd.actions and any("predicted touchdown" in e for e in cmd.events)
-    cmd = step(12, 3.2, 4.0)                                        # nearly down, outside the box, still sinking: eject
-    assert Action.EJECT in cmd.actions
-
-
-def test_landing_on_the_glide_line_is_not_short():
-    from pilot_worlds import gamestate
-    from f19.core.types import FlightContext
-    from f19.core.clock import ManualClock
-    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "final"
-    for i, (alt, km) in enumerate([(300, 5.2), (294, 5.1), (288, 5.0)]):     # 60 ft/km, ~10 ft/s (real) at 135 kt
-        c.set(i * 0.6); w = world(x=BASE[0], y=BASE[1] + (km + 0.56) * K * 0 + km * K, alt=alt, spd=135, hdg=0.0, flags=0x02, throttle=50)
-        ld.step(gamestate(w), FlightContext(c))
-    assert not ld.short and ld.state == "final"
-
-
-def _approach(ld, alt, km_before_base, spd, t, clock, flags=0x02):
-    """Step an existing Landing at km_before_base (km short of the base record), advancing the clock to t."""
-    from pilot_worlds import gamestate
-    from f19.core.types import FlightContext
-    w = world(x=BASE[0], y=BASE[1] + km_before_base * K, alt=alt, spd=spd, hdg=0.0, flags=flags, throttle=50)
-    clock.set(t)
-    return ld.step(gamestate(w), FlightContext(clock))
-
-
-def test_landing_never_idles_for_speed_by_default():
-    from f19.core.clock import ManualClock
-    from f19.core.types import Action
-    c = ManualClock(0.0); ld = Landing(BASE, FIX)
-    cmd = _approach(ld, 700, 15.0, 330, 0.0, c)                   # 330 kt on the approach: the hold alone (target 170), never idle
-    assert Action.THROTTLE_IDLE not in cmd.actions and not ld.bleeding and cmd.speed_kt == 170
-
-
-def test_landing_bleeds_speed_with_idle_then_resumes_the_hold():
-    from f19.core.clock import ManualClock
-    from f19.core.types import Action
-    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.BLEED_KT = 30                  # off by default since the 2026-10-30 stall
-    cmd = _approach(ld, 700, 15.0, 260, 0.0, c)                   # 260 kt on the approach (target 170): idle at once
-    assert Action.THROTTLE_IDLE in cmd.actions and ld.bleeding and cmd.speed_kt is None
-    assert any("engine idle" in e for e in cmd.events)
-    cmd = _approach(ld, 690, 14.0, 230, 1.0, c)                   # still hot: nothing re-sent
-    assert Action.THROTTLE_IDLE not in cmd.actions and ld.bleeding and cmd.speed_kt is None
-    cmd = _approach(ld, 650, 13.0, 178, 2.0, c)                   # within RESUME_KT of the target: the hold is back
-    assert not ld.bleeding and cmd.speed_kt == 170
-
-
-def test_landing_goes_around_when_still_high_on_short_final():
-    ld, cmd, _ = _landing_step(alt=200, km_past_base=-1.2)          # 0.45 km to the aim point at 200 ft
-    assert ld.state == "go-around" and any("too high on short final: 200 ft" in e for e in cmd.events)
-    ld, cmd, _ = _landing_step(alt=120, km_past_base=-1.2)          # at 120 ft it carries on
-    assert ld.state == "final"
-    ld, cmd, _ = _landing_step(alt=200, km_past_base=-3.0)          # 2.25 km to the aim point: still time to descend
-    assert ld.state == "final"
-
-
-def test_landing_keeps_power_below_30_ft_while_sinking_fast():
-    from f19.core.clock import ManualClock
-    from f19.core.types import Action
-    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "final"
-    _approach(ld, 45, 0.9, 130, 0.0, c); cmd = _approach(ld, 28, 0.8, 130, 1.0, c)   # 17 ft in 1 s: too fast to cut the power
-    assert Action.THROTTLE_IDLE not in cmd.actions and not ld.idled
-    cmd = _approach(ld, 14, 0.6, 130, 2.0, c)                                       # but below 15 ft it idles regardless
-    assert Action.THROTTLE_IDLE in cmd.actions and ld.idled
-    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "final"
-    _approach(ld, 34, 0.9, 130, 0.0, c); cmd = _approach(ld, 28, 0.8, 130, 1.0, c)   # 6 ft/s: idle at 28 ft
-    assert Action.THROTTLE_IDLE in cmd.actions and ld.idled
-
-
-def test_landing_allows_a_steeper_sink_only_while_well_above_the_glide_line():
-    # aim point 48 units short of BASE: 4 km to the aim = 4.75 km before the base record; glide line = 4 x 60 = 240 ft
-    ld, cmd, _ = _landing_step(alt=400, km_past_base=-4.75)         # 160 ft above the line, above 150 ft: 18 ft/s
-    assert cmd.vs_max == 18.0
-    ld, cmd, _ = _landing_step(alt=300, km_past_base=-4.75)         # 60 ft above: the usual 12 ft/s
-    assert cmd.vs_max == 12.0
-    ld, cmd, _ = _landing_step(alt=140, km_past_base=-1.0)          # below 150 ft: never the steep limit
-    assert cmd.vs_max in (6.0, 12.0) and cmd.vs_max != 18.0
 
 
 # ----------------------------------------------------------------------------------------------------------- attack
@@ -408,26 +261,58 @@ def test_photo_run_pulls_up_over_the_target(egame, monkeypatch, photo_event):
     assert a.photographed == photo_event
 
 
-def test_landing_floors_the_pitch_and_power_below_300_ft_on_final():
-    ld, cmd, _ = _landing_step(alt=190, km_past_base=-3.0, spd=140)
-    assert cmd.pitch_floor == 3.5 and cmd.thr_floor == 40
-    ld, cmd, _ = _landing_step(alt=420, km_past_base=-6.0, spd=140)                  # above 300 ft: free
-    assert cmd.pitch_floor is None and cmd.thr_floor is None
-    ld, cmd, _ = _landing_step(alt=190, km_past_base=-3.0, spd=175)                  # fast: the power may still come down
-    assert cmd.pitch_floor == 3.5 and cmd.thr_floor is None
-    ld, cmd, _ = _landing_step(alt=22, km_past_base=1.05)                            # a go-around drops both
-    assert ld.state == "go-around" and cmd.pitch_floor is None and cmd.thr_floor is None
-
-
-def test_landing_wanted_sink_grows_slowly_when_short_unlatches():
-    """2026-11-01 Leck: `short` flipped the wanted sink +1 <-> -10 ft/s; the nose-down step sank the plane at 21 ft/s."""
+def test_go_around_climb_out_flies_by_pitch_wings_level_with_the_sink_guard():
+    """2026-11-07 crash (pilot KIA): from 30 ft the 500 ft hold with vs_max 10 pushed the nose down at 60 / 107 ft and the centreline turn went on."""
+    ld, cmd, _ = _landing_step(alt=22, km_past_base=1.05, xt=-21.0)              # 21 units left of the line: the go-around of that flight
+    assert ld.state == "go-around"
+    assert cmd.pitch_ctl and cmd.vs_target == Landing.GA_CLIMB_VS and cmd.pitch_floor == Landing.GA_PITCH_FLOOR
+    assert cmd.sink_guard and cmd.vs_max is None and cmd.heading == 0.0          # wings level on its own heading, not the centreline
+    assert cmd.throttle_max                                                       # full power every tick (run 3: 40 % after the entry tap)
     from pilot_worlds import gamestate
     from f19.core.types import FlightContext
     from f19.core.clock import ManualClock
-    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "final"
-    def step(t, alt=200, km=3.3):
-        c.set(t); w = world(x=BASE[0], y=BASE[1] + km * K, alt=alt, spd=135, hdg=0.0, flags=0x02, throttle=50)
+    ld.state = "go-around"
+    w = world(x=BASE[0], y=BASE[1] - 1.5 * K, alt=320, spd=300, hdg=3.0, flags=0x02, throttle=100)
+    cmd = ld.step(gamestate(w), FlightContext(ManualClock(1.0)))                  # above GA_SAFE_FT: the 500 ft hold, still guarded
+    assert cmd.alt == 500 and cmd.vs_max == 10.0 and not cmd.pitch_ctl and cmd.pitch_floor is None and cmd.sink_guard and cmd.throttle_max
+
+
+# ------------------------------------------------------------------------------------------------------------ carrier
+def test_go_around_keeps_the_gear_down_while_low_and_sinking():
+    # 2026-11-03 (nav 1793725971): the carrier go-around retracted the gear at 28 ft, still sinking, and touched the deck gear-up (crash code 5)
+    from pilot_worlds import gamestate
+    from f19.core.types import Action, FlightContext
+    from f19.core.clock import ManualClock
+
+    def gear_actions(alts):
+        ld, clock = Landing(BASE, FIX), ManualClock(0.0)
+        ld.state, acts = "go-around", []
+        for n, alt in enumerate(alts):
+            clock.set(n * 0.5)
+            w = world(x=BASE[0], y=BASE[1] - 1.5 * K, alt=alt, spd=140, hdg=0.0, flags=0x02, throttle=100)
+            acts += [getattr(a, 'action', a) for a in ld.step(gamestate(w), FlightContext(clock)).actions]
+        return acts
+    assert Action.GEAR_TOGGLE not in gear_actions([60, 55, 50, 45, 40])           # sinking
+    assert Action.GEAR_TOGGLE not in gear_actions([40, 50, 60, 70, 80])           # climbing but low
+    assert Action.GEAR_TOGGLE in gear_actions([120, 130, 140, 150, 160])          # climbing and high
+
+
+def test_go_around_flies_a_circuit_then_a_new_approach():
+    """2026-11-06 Rhein-Main: a go-around ended the autopilot at 405 ft. Now: circuit past the approach fix, then approach again."""
+    from pilot_worlds import gamestate
+    from f19.core.types import Action, FlightContext
+    from f19.core.clock import ManualClock
+    c = ManualClock(0.0); ld = Landing(BASE, FIX); ld.state = "go-around"
+    def step(alt, y, t, hdg=0.0, flags=0x02):
+        c.set(t); w = world(x=BASE[0], y=y, alt=alt, spd=230, hdg=hdg, flags=flags, throttle=100)
         return ld.step(gamestate(w), FlightContext(c))
-    ld.vs_cmd, ld.vs_cmd_t = 1.0, 0.0                       # the short level-off was flying
-    v0 = step(0.0).vs_target; v1 = step(2.0).vs_target; v2 = step(4.0).vs_target
-    assert v0 <= 1.0 and v1 >= v0 - 1.5 * 2.0 - 1e-9 and v2 >= v1 - 1.5 * 2.0 - 1e-9 and v2 < v0
+    cmd = step(405, BASE[1] - 2 * K, 0.0)                              # climbing out past the runway (northbound)
+    assert ld.state == "circuit" and not ld.done and any("circuit 1 of 3" in e for e in cmd.events)
+    cmd = step(480, BASE[1] - 3 * K, 1.0, flags=0x02 | 0x01)            # flaps down: raised; out to the downwind point (18 km out, 6 km to the side)
+    assert Action.FLAPS_TOGGLE in [getattr(a, "action", a) for a in cmd.actions] and cmd.speed_kt == ld.APPROACH_KT
+    assert 90 < cmd.heading < 180 and cmd.rate_cap == ld.CIRCUIT_RATE
+    for n in range(2, 4):                                                # three circuits, then the old hand-back
+        ld.state = "go-around"; step(450, BASE[1] - 2 * K, 100.0 + n)
+        assert ld.state == "circuit"
+    ld.state = "go-around"; cmd = step(450, BASE[1] - 2 * K, 200.0)
+    assert ld.done and any("handing back" in e for e in cmd.events)

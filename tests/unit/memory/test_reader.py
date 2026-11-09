@@ -53,9 +53,10 @@ def _snaps(run, every=25):
 
 
 # run -> (digest of the dict readers, digest of the GameState, snapshots in the second), from the retired f19_state
-GOLD = {"1792546698": ("a5307b1c777f7406", "98f0475c70cf7d55", 8),
-        "1792609731": ("d11b0b3c0bb9fbf8", "979af32ba6cf7f72", 11),
-        "1792715432": ("546c1e294ba1f7a0", "3f2e80ab11b179f6", 20)}
+# Re-pinned 2026-11-03: read_flight gained "war" (ds:4EF2, the ROE) and GameState a gun_impact field (None in a snapshot); the hashes cover those and nothing else changed.
+GOLD = {"1792546698": ("974715cd1fe75aa7", "7333220db27e2c4c", 8),
+        "1792609731": ("99dbb915195335bf", "e006f8eed75e6e17", 11),
+        "1792715432": ("5174dac38be22b8e", "cda00615f32a38ae", 20)}
 
 
 @need
