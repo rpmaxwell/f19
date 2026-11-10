@@ -39,7 +39,7 @@ GOLD = {
     '1792546698-None': '769eff7f693225d3',
     '1792715432-None': '742220200954daf5',
     '1792609731-150': '80702eaa0de43f71',
-    'synthetic-auto': '675623d1f4d3058a',   # 2026-11-08: the speed-first Landing (AoA pitch, computed release; docs/design/landing_redesign.md). Before: 2026-11-07: the go-around tick drops the final's alt_cap / vs_target -18 / pitch_ctl, and carries throttle_max (full power)
+    'synthetic-auto': '75a270d9d9bc81ab',   # 2026-11-08: the speed-first Landing (AoA pitch, computed release; docs/design/landing_redesign.md). Before: 2026-11-07: the go-around tick drops the final's alt_cap / vs_target -18 / pitch_ctl, and carries throttle_max (full power)
     'synthetic-strafe': '4372e5e4f7a62fb9',
     'synthetic-handover': '0ccc17f84ed0097e',
 }

@@ -506,6 +506,7 @@ class Command:
     rate_cap: float | None = None        # max turn rate, deg per real s
     bank_max: float | None = None        # deg
     roll_hold: bool | None = None        # False: release the roll keys
+    bank_taps: bool | None = None        # True: HeadingHold flies the heading with single-frame BANK taps (landing final, 2026-11-09), not the rate loop
     alt: float | None = None             # hold altitude, ft
     alt_cap: float | None = None
     alt_min: float | None = None

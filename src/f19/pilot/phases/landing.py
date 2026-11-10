@@ -108,6 +108,8 @@ class Landing:
         self.hist_vs = vs
         g = GAME_PER_WALL * (state.ts or 1.0)                    # game s per real s
         if self.state in ("approach", "drop"):
+            # the final flies the heading with single-frame BANK taps (loops.HeadingHold._bank_step); turn-rate cap 1.0 deg/s far out, 0.5 inside 6 km
+            out.update(bank_taps=True, rate_cap=1.0 if to_aim > 6.0 else 0.5)
             if self.far_alt is None: self.far_alt = min(self.ALT_FAR, max(alt, self.H_REL))
             kt = spd
             want_toggle(acts, state, Action.FLAPS_TOGGLE, True)

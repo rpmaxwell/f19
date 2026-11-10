@@ -155,6 +155,26 @@ class HeadingHold:
         t0, h0 = pts[0]; dh = sum(wrap(b[1] - a[1]) for a, b in zip(pts, pts[1:]))
         return dh / (pts[-1][0] - t0)
 
+    # Bank taps (2026-11-09, docs/game/landing-takeoff.md "Roll-tap response"): roll is a POSITION control, one game frame of key-down steps the bank
+    # ~0.85 deg and it stays. A flown final held the centreline to 1.5 units with this (roll sd 0.3-0.5 deg), where the rate loop's 1-2.5 s holds
+    # (a 3-4 deg step each) swung the bank +-10 deg and the heading +-4. Turn rate per degree of bank was measured 0.065-0.08 deg/s at 200 kt (scales 1/kt).
+    BANK_PER_RATE, BANK_REF_KT, BANK_LIM, BANK_DEAD, BANK_GAP, BANK_ABORT = 12.5, 200.0, 10.0, 0.9, 0.5, 16.0
+
+    def _bank_step(self, controls, now, state, cmd, turn, ts, bank):
+        """One bank tap (key down for one tick, ~one frame) whenever the bank is BANK_DEAD deg from the bank that gives the wanted turn rate,
+        at most every BANK_GAP s. -> roll_evt."""
+        roll = self.roll
+        if roll["key"] or now < roll.get("bank_next", 0.0): return ""
+        cap = cmd.rate_cap if cmd.rate_cap is not None else 0.5
+        w_cmd = max(-cap, min(cap, self.H_GAIN * turn))
+        bank_cmd = max(-self.BANK_LIM, min(self.BANK_LIM, w_cmd * self.BANK_PER_RATE * self.BANK_REF_KT / max(100.0, state.speed_kt)))
+        err = bank_cmd - bank
+        if abs(bank) > self.BANK_ABORT: k = "left" if bank > 0 else "right"
+        elif abs(err) > self.BANK_DEAD: k = "right" if err > 0 else "left"
+        else: return ""
+        controls.down(k); roll.update(key=k, release=now, bank_next=now + self.BANK_GAP / ts)
+        return f"bank {bank:+.1f}->{bank_cmd:+.1f} {k}"
+
     def step(self, controls, now, state, cmd, turn, ts, bank, airborne, sens_ok):
         """-> (rate, rate_cmd, roll_evt). bank: the roll angle (nav: only with --auto, else None)."""
         roll, alt, roll_evt = self.roll, state.alt_ft, ""
@@ -170,6 +190,8 @@ class HeadingHold:
             controls.up("left"); controls.up("right"); roll_evt = "UNSTICK"
         roll_hold = cmd.roll_hold is not False
         if not roll_hold and roll["key"]: controls.up(roll["key"]); roll["key"] = None
+        if cmd.bank_taps and bank is not None and airborne and roll_hold and sens_ok:
+            return rate, rate_cmd, self._bank_step(controls, now, state, cmd, turn, ts, bank)
         blim = self.BANK_LIMIT_LOW if alt < self.BANK_LOW_ALT else self.BANK_LIMIT
         if cmd.bank_max is not None and alt >= self.BANK_LOW_ALT: blim = max(blim, cmd.bank_max)
         deeper = None if bank is None else ("left" if bank < 0 else "right")

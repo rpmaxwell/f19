@@ -385,3 +385,18 @@ touchdown limit `m * sink > 128` allows kt*sin(pitch - AoA) up to 38 (Realistic)
 Also: the pilot ran accelerated time until ~7 km out in those recordings; per-real-second rates measured there are not normal-speed rates.
 Crash replays 2026-11-08 (`docs/design/landing_redesign.md` section 6): the 15:49 dive is a pitch deficit (level flight needs pitch = AoA, 3.7 deg at 253 kt to 7.0 deg at 181 kt flaps up; flown 1.6-3.2),
 the 13:58 float is 40 % power left on (equilibrium 145 kt gear + flaps down). Both reproduce in `research/landing_sim.py`.
+
+## Roll-tap response (2026-11-09, live probe `research/scripts/probe_roll_taps.py`, Veteran, sensitivity 1, ~215 -> 177 kt, flaps up)
+Roll is a POSITION control like pitch, not a rate: one short tap steps the bank and it stays. Nine taps of 0.1-0.15 s at ~6 game frames per wall second:
+a tap that lasts one frame moves the bank **~0.85 deg** (left 0.1 s: -0.93 -> -1.77; right 0.15 s: -1.76 -> -0.91; right 0.1 s: -0.64 -> +0.60), and a
+0.1 s tap can be missed entirely (first tap: no change; the frame is ~0.17 s). One 0.15 s tap gave 3.4 deg once (two frames?). Once banked a few deg the bank crept
+further the same way (~+0.15 deg/s) while the pilot slowed 200 -> 177 kt, so holding level needs a small tap every ~3 s. The existing heading hold's 1.0-2.5 s
+holds are 6-15 frames each. Not yet tested: holds of 0.2-0.8 s (the probe stopped after 3 of its 16 taps: its re-level feedback was too weak for the creep),
+landing speed with flaps down, other sensitivity levels, Elite. Raw data: `<F19_DATA>/dumps/probe_roll/1109_202616.jsonl`.
+
+### Lateral flown with bank taps (2026-11-09, live, Leck northbound final, Veteran; human flew pitch and speed)
+`research/scripts/fly_lateral.py` (Landing's centreline law -> turn-rate command -> bank command -> one frame-synced tap whenever the bank is 0.9 deg off) took the plane from -19.7 units
+at 25 km to -1.8 by 12 km and held -1.5 to the aim point: roll sd 0.3-0.5 deg and heading 0.2-0.6 deg over the last 8 km, 70 taps in 147 s. Measured turn rate per degree of bank 0.065
+deg/s at 200 kt (0.08 assumed). Now in the pilot: `Command.bank_taps` + `HeadingHold._bank_step` (key down for one tick, tap gap 0.5 s, bank command limit 10 deg, rate cap 1.0 deg/s beyond 6 km and
+0.5 inside), set by Landing on the approach/drop states. The circuit and go-around still use the old rate loop (the circuit's 4 deg/s turn needs a bank this gain model puts above any limit). NOT flown yet
+through the pilot's own tick (~0.16 s, so a tap may span two frames) or at landing speed with flaps down.
