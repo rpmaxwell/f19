@@ -106,3 +106,24 @@ def takeoff_heading16(theater, carrier=False):
 def takeoff_heading(theater, carrier=False):
     """takeoff_heading16 in deg (0 / 180, carriers 5.625 / 185.625)."""
     return Theater.parse(theater).takeoff_heading(carrier)
+
+
+def on_carrier_deck(alt_ft, speed_kt=0.0):
+    """Standing on a carrier deck (the player's altitude reads 128 ft there, 0 on a field)? For starts, not flight."""
+    return abs(alt_ft - CARRIER_DECK_FT) <= 20 and speed_kt < 5
+
+
+def carrier_wire_units(base_y, y, takeoff_dir):
+    """takeoff_dir * (y - base_y), units: the arrestor wire catches at CARRIER_WIRE_UNITS (16-20).
+    takeoff_dir +1 for a northbound takeoff theater (PG, CE; heading 0, y grows to the south), -1 for LB / NC (heading 180).
+    So the wire lies 16-20 units short of the carrier record for a plane landing in the takeoff direction."""
+    return takeoff_dir * (y - base_y)
+
+
+def carrier_wire_catches(base_y, y, takeoff_dir, kt, heading_deg, takeoff_heading_deg, on_deck):
+    """EGAME 0x41a2: altitude exactly deck, kt > 80, 16..20 units short of the record (see carrier_wire_units) and the
+    heading within 45 deg of the takeoff direction. The catch sets velocity to 0 at once (0x2a49)."""
+    if not on_deck or kt <= CARRIER_WIRE_MIN_KT: return False
+    lo, hi = CARRIER_WIRE_UNITS
+    if not lo <= carrier_wire_units(base_y, y, takeoff_dir) <= hi: return False
+    return abs((heading_deg - takeoff_heading_deg + 180) % 360 - 180) < CARRIER_WIRE_HDG_DEG

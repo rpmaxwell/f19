@@ -21,6 +21,7 @@ from pathlib import Path
 
 from f19.core.geometry import wrap_deg as wrap
 from f19.core.types import FLAPS, Action, Toggle
+from f19.pilot import market as MK
 from f19.pilot.controls import EQUALS, MINUS, NOSE_DOWN, NOSE_UP, TAP
 
 CLIMB_ALT = 300                       # nav: above this once, the plane counts as airborne at any height
@@ -46,6 +47,7 @@ class LoopReport:
     hold_alt: float | None = None
     sens: int | None = None
     sens_ok: bool = True
+    want_sens: int = 1                # the level the phase asked for (Command.sens), 1 by default
     sens_tap: bool = False            # Ins pressed this tick (nav logged its 11-column row)
     ts: float = 1.0
     airborne: bool = False
@@ -158,16 +160,17 @@ class HeadingHold:
     # Bank taps (2026-11-09, docs/game/landing-takeoff.md "Roll-tap response"): roll is a POSITION control, one game frame of key-down steps the bank
     # ~0.85 deg and it stays. A flown final held the centreline to 1.5 units with this (roll sd 0.3-0.5 deg), where the rate loop's 1-2.5 s holds
     # (a 3-4 deg step each) swung the bank +-10 deg and the heading +-4. Turn rate per degree of bank was measured 0.065-0.08 deg/s at 200 kt (scales 1/kt).
-    BANK_PER_RATE, BANK_REF_KT, BANK_LIM, BANK_DEAD, BANK_GAP, BANK_ABORT = 12.5, 200.0, 10.0, 0.9, 0.5, 16.0
+    BANK_PER_RATE, BANK_REF_KT, BANK_LIM, BANK_DEAD, BANK_ABORT = MK.BANK_PER_RATE, MK.BANK_REF_KT, MK.BANK_LIM, MK.BANK_DEAD, MK.BANK_ABORT
+    BANK_GAP = 0.5
 
     def _bank_step(self, controls, now, state, cmd, turn, ts, bank):
         """One bank tap (key down for one tick, ~one frame) whenever the bank is BANK_DEAD deg from the bank that gives the wanted turn rate,
-        at most every BANK_GAP s. -> roll_evt."""
+        at most every BANK_GAP s. -> roll_evt. Never in the tick the previous tap was released (2026-11-10 key log: the ~0.6 s tick is longer
+        than BANK_GAP, so the key was released and pressed again in one tick and stayed down - and a held roll key cancels a pitch tap)."""
         roll = self.roll
-        if roll["key"] or now < roll.get("bank_next", 0.0): return ""
+        if roll["key"] or now < roll.get("bank_next", 0.0) or roll.get("freed") == now: return ""
         cap = cmd.rate_cap if cmd.rate_cap is not None else 0.5
-        w_cmd = max(-cap, min(cap, self.H_GAIN * turn))
-        bank_cmd = max(-self.BANK_LIM, min(self.BANK_LIM, w_cmd * self.BANK_PER_RATE * self.BANK_REF_KT / max(100.0, state.speed_kt)))
+        bank_cmd = MK.bank_cmd(turn, cap, state.speed_kt, self.H_GAIN)
         err = bank_cmd - bank
         if abs(bank) > self.BANK_ABORT: k = "left" if bank > 0 else "right"
         elif abs(err) > self.BANK_DEAD: k = "right" if err > 0 else "left"
@@ -180,7 +183,7 @@ class HeadingHold:
         roll, alt, roll_evt = self.roll, state.alt_ft, ""
         self.hist.append((now, state.heading)); self.hist[:] = [h for h in self.hist if h[0] >= now - 3.0]
         if roll["key"] and now >= roll["release"]:
-            controls.up(roll["key"]); roll["key"] = None; roll["next_ok"] = now + max(1.2, self.H_SETTLE / ts)
+            controls.up(roll["key"]); roll["key"] = None; roll["next_ok"] = now + max(1.2, self.H_SETTLE / ts); roll["freed"] = now
         rate = self.roll_rate(now); rate = None if rate is None else rate / ts
         cap = cmd.rate_cap if cmd.rate_cap is not None else self.H_RATE_MAX
         rate_cmd = max(-cap, min(cap, self.H_GAIN * turn))
@@ -188,7 +191,7 @@ class HeadingHold:
         # break code; 2026-10-17 spiral): re-send both releases
         if rate is not None and abs(rate) > self.UNSTICK_RATE and roll["key"] is None and airborne:
             controls.up("left"); controls.up("right"); roll_evt = "UNSTICK"
-        roll_hold = cmd.roll_hold is not False
+        roll_hold = cmd.roll_hold is not False and not cmd.roll_lock     # roll_lock: the market gave this tick's keys to the pitch
         if not roll_hold and roll["key"]: controls.up(roll["key"]); roll["key"] = None
         if cmd.bank_taps and bank is not None and airborne and roll_hold and sens_ok:
             return rate, rate_cmd, self._bank_step(controls, now, state, cmd, turn, ts, bank)
@@ -399,7 +402,7 @@ class SinkGuard:
         if vs is not None: self.last_vs = vs
         # cmd.sink_guard: a phase outside PHASES opts in (the landing's go-around and circuit: the 2026-11-07 go-around sank from 138 ft at
         # -37 ft/s into the ground with no guard), even while it flies by pitch itself
-        eligible = airborne and vs is not None and (cmd.sink_guard or (phase in self.PHASES and (
+        eligible = airborne and vs is not None and not cmd.guard_off and (cmd.sink_guard or (phase in self.PHASES and (
             phase == "route" or (cmd.vs_target is None and not cmd.pitch_ctl and cmd.pitch_deg is None))))
         if self.state == "off":
             if not eligible: return False, press, events
@@ -512,7 +515,10 @@ class Loops:
         rep.turn = turn = wrap(want - state.heading)
         rep.airborne = airborne = self.airborne(state)
         rep.sens = sens = state.sensitivity
-        rep.sens_ok = sens_ok = sens == 1
+        want_sens = cmd.sens if cmd.sens is not None else 1          # Command.sens: a phase may fly at level 2 (GunAttack's dive)
+        rep.want_sens = want_sens
+        rep.sens_ok = sens_ok = sens == want_sens                    # where the Ins presses aim
+        gain_ok = sens == 1                                          # the heading and altitude loops' gains are level 1's
         rep.ts = ts = state.ts
         # the sink guard owns the stick (and the sensitivity key) while it recovers: nothing else presses a key that tick
         g_on, g_press, g_events = self.guard.step(controls, self.clock, now, state, cmd, phase, ts, airborne)
@@ -528,12 +534,14 @@ class Loops:
         if not sens_ok and (m.hdg or m.alt is not None):
             self.heading.let_go(controls)
             rep.sens_tap = self.sens.step(controls, self.clock, now, sens)
+        elif not gain_ok:
+            self.heading.let_go(controls)                            # level 2 on request: no roll keys (a held one is ~4x as fast)
         bank = state.att.roll if m.auto else None
         if m.hdg:
-            rep.rate, rep.rate_cmd, rep.roll_evt = self.heading.step(controls, now, state, cmd, turn, ts, bank, airborne, sens_ok)
+            rep.rate, rep.rate_cmd, rep.roll_evt = self.heading.step(controls, now, state, cmd, turn, ts, bank, airborne, gain_ok)
         m.alt = self.altitude.read_alt_file(m.alt)
         rep.hold_alt = hold_alt = AltitudeHold.hold_target(cmd, m.alt)
-        rep.press, rep.vs = self.altitude.step(controls, self.clock, now, state, cmd, hold_alt, phase, ts, bank, airborne, sens_ok)
+        rep.press, rep.vs = self.altitude.step(controls, self.clock, now, state, cmd, hold_alt, phase, ts, bank, airborne, gain_ok)
         if m.auto and airborne and phase in ("route", "attack", "strafe") and not takeoff_active:
             ev = self.flaps.step(controls, state, now, ctx.toggled)
             if ev: rep.events.append(ev)

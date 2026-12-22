@@ -67,14 +67,14 @@ NEW_PLAN_DOC = """Plan the mission on the briefing screen in one step: read it f
 
 Writes logs/plan/<theater>_<primary place>_<MMDD_HHMM>/ (plan.json, mission_mem.json, route.json, report.txt,
 route.png) and prints the report and the nav command. --extra-fuel is the number of Extra Fuel tanks you'll load
-(0-3): pick it after the briefing and the ordnance screen; nav transfers one whenever fuel drops below 500 lb.
+(0-4): pick it after the briefing and the ordnance screen; nav transfers one whenever fuel drops below 500 lb.
 Change it later by editing "extra_fuel" in plan.json and running `python -m f19.planner <dir>` again.
 """
 
 
 def new_plan(argv=None):
     ap = argparse.ArgumentParser(description=NEW_PLAN_DOC, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--extra-fuel", type=int, default=0, choices=range(4), help="Extra Fuel tanks in the loadout (0-3)")
+    ap.add_argument("--extra-fuel", type=int, default=0, choices=range(5), help="Extra Fuel tanks in the loadout (0-4; 4 = every bay, for a gun-attack mission)")
     ap.add_argument("--profile", default="stealth", help="planner profile: stealth / balanced / fast / fuel / coldwar")
     ap.add_argument("--loiter", choices=("auto", "off"), default="off",
                     help="after planning without one, add a loiter in a radar-quiet enemy cell to farm cold-war samples if the "

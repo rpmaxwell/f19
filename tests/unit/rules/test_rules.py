@@ -233,3 +233,15 @@ def test_takeoff():
     assert round(flight.aoa_deg(120, 90), 1) == 8.4
     assert flight.takeoff_heading("CE") == 0 and flight.takeoff_heading("LB") == 180
     assert flight.takeoff_heading16("Persian Gulf", carrier=True) == 0x400 and flight.takeoff_heading("NC", True) == 185.625
+
+
+def test_carrier_wire_window_and_direction():
+    """EGAME 0x41a2: on the deck, > 80 kt, 16-20 units short of the record (landing in the takeoff direction), heading within 45 deg."""
+    from f19.rules.flight import carrier_wire_catches as c, on_carrier_deck
+    assert on_carrier_deck(128) and not on_carrier_deck(0) and not on_carrier_deck(128, 100)
+    assert c(3328, 3328 + 18, +1, 130, 5.0, 5.6, True)            # northbound theater: wire south of the record
+    assert not c(3328, 3328 - 18, +1, 130, 5.0, 5.6, True)        # the other side of the record
+    assert c(3328, 3328 - 18, -1, 130, 185.0, 185.6, True)        # southbound theater: wire north of it
+    assert not c(3328, 3328 + 15, +1, 130, 5.0, 5.6, True) and not c(3328, 3328 + 21, +1, 130, 5.0, 5.6, True)
+    assert not c(3328, 3328 + 18, +1, 80, 5.0, 5.6, True) and not c(3328, 3328 + 18, +1, 130, 5.0, 5.6, False)
+    assert not c(3328, 3328 + 18, +1, 130, 60.0, 5.6, True)       # 55 deg off

@@ -20,6 +20,7 @@ from f19.memory import MemoryReader
 from f19.memory import addresses as A
 from f19.memory import mission as M
 from f19.rules.loadout import BAYS, MAVERICK, choose_loadout
+from f19.rules.weapons import gun_value
 
 ARMING_COMPLETE, BEGIN_MISSION, SELECT_NEW_MISSION = 18, 3, 0
 SETTLE_S = 3.0                                       # END / START screens: a key too early lands on the next screen
@@ -176,27 +177,43 @@ class Game:
         self.to_arming()
 
 
-def make_spec(a, kinds=("photo", "destroy")):
+TASKS = {"photo": ("photo",), "destroy": ("destroy",), "both": ("photo", "destroy")}
+
+
+def make_spec(a, kinds=None):
     sa14 = False if a.no_sa14 else None
+    kinds = kinds or TASKS[getattr(a, "tasks", "both")]
     return SameTaskSpec(kinds, length=a.length, no_time_limit=True, sa14_primary=sa14, sa14_secondary=sa14)
+
+
+def gun_blind(mission):
+    """The first target of the mission dict the gun can never kill (matrix value 0: Bridge, Sub Pen, AirBase), else None."""
+    for t in mission["targets"]:
+        if gun_value(mission["theater"], t.get("object", "")) == 0: return t["object"]
 
 
 def choose(game, a):
     """Arming screen: the loadout for the mission in the game, dealing another if it can't be armed. Camera is never refused."""
     for _ in range(3):
         tasks = [t.get("task") for t in game.reader.mission_dict()["targets"]]
-        try: loadout = choose_loadout(tasks)
+        try: loadout = choose_loadout(tasks, gun=getattr(a, "gun", False))
         except ValueError as e:
             game.log(f"mission can't be armed ({e}): dealing another"); game.redeal_from_arming(make_spec(a)); continue
+        if loadout.weapon is None and (bad := gun_blind(game.reader.mission_dict())):
+            game.log(f"the gun cannot kill {bad}: dealing another"); game.redeal_from_arming(make_spec(a)); continue
         if loadout.weapon == MAVERICK and game.refused(MAVERICK):
+            if a.tasks == "destroy": raise LoopStop("Maverick refused this START load and --tasks destroy allows no photo mission")
             game.log("Maverick refused this load: dealing a photo mission"); game.redeal_from_arming(make_spec(a, ("photo",))); continue
         return loadout
     raise LoopStop("no armable mission after 3 deals")
 
 
-def plan(d, settings, loadout, log):
+def plan(d, settings, loadout, log, a=None):
     args = ["--extra-fuel", str(loadout.extra_fuel), "--roe", str(settings["level"]), "--out", str(d),
             "--opponent", OPPONENTS[settings["opponent"]].lower()]
+    if a is not None and getattr(a, "loiter", "off") != "off": args += ["--loiter", a.loiter]
+    if a is not None and getattr(a, "landing_level", None): args += ["--landing-level", a.landing_level]
+    if a is not None and (a.length or "").startswith("x11"): args += ["--fuel-estimate", "11500"]     # the x11 bucket = estimate >= 11500 lb
     log(f"planning into {d}")
     with open(d.parent / f"{d.name}.log", "w") as out:
         r = subprocess.run([sys.executable, "-m", "f19.planner.new_plan", *args], stdout=out, stderr=subprocess.STDOUT)
@@ -204,11 +221,26 @@ def plan(d, settings, loadout, log):
     return d / "route.json"
 
 
-def fly(route, out_path, log):
-    log(f"flying {route}")
+def plan_verdict(report, min_score, max_alert=0):
+    """Why a planned mission is not worth flying for a score of min_score, or None. Reads the planner's report.txt: the
+    rating estimate's low end, a predicted SA-14 launch, or any expected network alert (they open the fighters' alert-gated slots)."""
+    import re
+    if "PREDICTED SA-14 launch" in report: return "an SA-14 launch is predicted"
+    m = re.search(r"expected \(duty cycle[^)]*\)\s*:.*?network alert (\d+)%", report)
+    if m and int(m.group(1)) > max_alert: return f"network alert {m.group(1)}% expected"
+    m = re.search(r"rating estimate .*?score (\d+)-(\d+)", report)
+    if not m: return "no rating estimate in the report"
+    if int(m.group(1)) < min_score: return f"score estimate {m.group(1)}-{m.group(2)} is under {min_score}"
+
+
+def fly(route, out_path, log, hud=False):
+    """hud: fly draws its HUD in this terminal (no --plain, output not captured: fly_N.log only says so; the flight's
+    events and CSV are in F19_DATA/logs/nav/<id>.events.txt / .csv as always)."""
+    log(f"flying {route}" + (" (HUD in this terminal)" if hud else ""))
+    cmd = [sys.executable, "-m", "f19.cli.fly", "--route", str(route), "--auto", "--director", "--memlog", "--exit-on-done"]
     with open(out_path, "w") as out:
-        p = subprocess.Popen([sys.executable, "-m", "f19.cli.fly", "--route", str(route), "--auto", "--director", "--memlog",
-                              "--exit-on-done", "--plain"], stdout=out, stderr=subprocess.STDOUT)
+        if hud: out.write("fly ran with the HUD in the terminal: see F19_DATA/logs/nav/<id>.events.txt\n"); out.flush()
+        p = subprocess.Popen(cmd if hud else cmd + ["--plain"], stdout=None if hud else out, stderr=None if hud else subprocess.STDOUT)
         try: code = p.wait()
         except KeyboardInterrupt:
             p.send_signal(signal.SIGINT); p.wait(30); raise
@@ -226,16 +258,23 @@ def run(a, connect, log, root):
             g.deal_from_roster(make_spec(a)); g.to_arming()
     for n in range(1, a.missions + 1):
         log(f"=== mission {n} of {a.missions}")
-        with connect() as emu:
-            g = Game(emu, log)
-            if g.ds is None or not g.in_arming(): raise LoopStop("START is not on the arming screen")
-            loadout, settings = choose(g, a), g.settings()
+        for deal in range(1, (a.max_deals if a.min_score else 1) + 1):
+            with connect() as emu:                       # the planner reads the game through the one automation port: release it first
+                g = Game(emu, log)
+                if g.ds is None or not g.in_arming(): raise LoopStop("START is not on the arming screen")
+                loadout, settings = choose(g, a), g.settings()
             log(f"loadout bays {loadout.bays}; " + json.dumps(settings))
-        route = plan(root / f"plan_{n}", settings, loadout, log)
+            if a.gun and settings["level"] != 0: raise LoopStop("--gun is for Cold War (the samples score only there): set the pilot's level")
+            route = plan(root / f"plan_{n}_{deal}", settings, loadout, log, a)
+            why = plan_verdict((route.parent / "report.txt").read_text(), a.min_score, a.max_alert) if a.min_score else None
+            if why is None: break
+            log(f"plan rejected ({why}): dealing another ({deal} of {a.max_deals})")
+            if deal == a.max_deals: raise LoopStop(f"no plan worth flying in {a.max_deals} deals")
+            with connect() as emu: Game(emu, log).redeal_from_arming(make_spec(a))
         with connect() as emu:
             g = Game(emu, log)
             g.arm(loadout); g.to_options(); g.begin()
-        fly(route, root / f"fly_{n}.log", log)
+        fly(route, root / f"fly_{n}.log", log, hud=a.hud)
         with connect() as emu:
             g = Game(emu, log)
             g.through_end()
@@ -250,9 +289,27 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--missions", type=int, default=2)
     ap.add_argument("--length", help="length bucket for the deals: x8 / x9 / x10 / x11, or e.g. x9+")
+    ap.add_argument("--tasks", choices=sorted(TASKS), default="both",
+                    help="deal only photo+photo, only destroy+destroy, or either (default both; a mixed pair is never dealt)")
+    ap.add_argument("--gun", action="store_true",
+                    help="destroy missions only, no weapon: all four bays Extra Fuel, the gun attack takes both targets (more loiter samples; "
+                         "gun attacks on mission targets are not flown yet)")
+    ap.add_argument("--loiter", choices=("auto", "off"), default="off",
+                    help="plan a loiter in a radar-quiet enemy cell with the spare fuel (the samples that make the score; default off)")
+    ap.add_argument("--landing-level", choices=("no_crashes", "easy", "realistic"), default="realistic",
+                    help="the pilot's landing setting, for the score estimate only (default realistic: x10/8; easy is x8/8)")
+    ap.add_argument("--min-score", type=int, default=0,
+                    help="re-deal until the planned score estimate's low end is at least this and no SA-14 launch / network alert is predicted")
+    ap.add_argument("--max-alert", type=int, default=0,
+                    help="with --min-score, accept plans whose expected network alert is at most this percent (default 0)")
+    ap.add_argument("--max-deals", type=int, default=8, help="give up after this many rejected plans (with --min-score)")
+    ap.add_argument("--hud", action="store_true", help="show fly's HUD in this terminal while flying (fly_N.log then holds only a pointer to logs/nav/<id>.events.txt)")
     ap.add_argument("--no-sa14", action="store_true", help="deal no mission with a target in an SA-14 cell")
     ap.add_argument("--from-roster", action="store_true", help="start on the duty roster (a new mission pending): deal one first")
     a = ap.parse_args(argv)
+    if a.gun:
+        if a.tasks == "photo": ap.error("--gun needs destroy missions (--tasks destroy or both)")
+        a.tasks = "destroy"
     from f19.emulator import Emulator
     root = S.logs / "loop" / time.strftime("%m%d_%H%M%S"); root.mkdir(parents=True)
     logf = open(root / "loop.log", "a")

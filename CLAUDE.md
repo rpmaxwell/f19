@@ -24,6 +24,7 @@ EGAME/END, or memlogs to answer a question about how the game works.** Grep it (
 | terrain, theaters, map data | `terrain-theaters.md` |
 | how missions are generated, seeds | `mission-generation.md`; `missions.md` is the generated catalog |
 | memory addresses, structs | `memory-map.md` |
+| the START.EXE aircraft ID exam, AIRID.SPK pictures | `start-exe.md` |
 | how a tool or finding came about | `tooling-history.md` |
 
 Other docs: `docs/design/` holds the autopilot and planner design, PRDs and plans (check the date; some are

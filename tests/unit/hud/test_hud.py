@@ -48,7 +48,7 @@ def test_render_before_and_after_a_frame(egame, ctx):
     scr = hud.render(160, 50)
     s = text(scr)
     for want in ("─ map ", "─ nav cruise", "HELLO", "WATCH OUT !!!", "alt   700 ft", "thr 60%", "Testburg", "SA-2",
-                 "MIG-21", "1 hostile", "+1 tank (1900)", "─ score CE", "[f19] 0:map*"):
+                 "MIG-21", "1 hostile", "+1 tank", "─ score CE", "[f19] 0:map*"):
         assert want in s, want
     assert scr.rows()[-1].rstrip().endswith(__import__("time").strftime("%H:%M:%S", __import__("time").localtime(T0)))
 
@@ -78,9 +78,47 @@ def test_event_log_and_new_flight(egame, ctx):
     hud.update(frame(T0 + 1, events=evs))
     msgs = [m for _, m, _ in hud.history.log]
     assert msgs == ["[game 0:00:00] takeoff / end", "[game 0:01:40] photo PRIMARY"]
+    assert "primary DONE" not in text(hud.render(160, 50))     # score detail is collapsed
+    hud.focus = "score"; hud.handle("e")
     assert "primary DONE" in text(hud.render(160, 50))
     hud.update(frame(T0 + 2, events=evs[:1]))                  # shorter list: a new flight
     assert hud.history.events == list(evs[:1])
+
+
+def test_expand_keys_and_panes(egame, ctx):
+    hud = Hud(ctx)
+    fr = frame(threats=(SITE, PLANE))
+    hud.update(HudFrame(fr.t, fr.state, {**fr.view, "territory": "enemy"}, None))
+    s = text(hud.render(160, 50))
+    assert "[more: e]" in s and "burn" not in s and "endurance" not in s and "leg " not in s
+    assert "enemy samples" not in s and "enemy territory" in s and "ENEMY (scoring" not in s
+    assert "game T+0:03:20" in s                               # the log's clock line
+    hud.focus = "fuel"; hud.handle("e")
+    s = text(hud.render(160, 50))
+    assert "burn" in s and "endurance" in s and "[less: e]" in s and "(1900 lb)" in s
+    hud.handle("e")
+    assert "burn" not in text(hud.render(160, 50))
+    hud.handle("E")
+    assert hud.expanded == {"nav", "radars", "aircraft", "fuel", "score"}
+    s = text(hud.render(160, 50))
+    assert "enemy samples" in s and "path:" in s
+    hud.handle("E")
+    assert not hud.expanded
+
+
+def test_next_destination_and_targets(egame):
+    wps = [((0, 0), "Takeoff"), ((1000, 0), ""), ((2000, 0), "PRIMARY run-in"), ((3000, 0), "SECONDARY run-in"), ((4000, 0), "Landing (Leck)")]
+    mission = {"targets": [{"role": "primary", "place": "Liberec", "object": "Tank Farm", "x": 2200, "y": 300},
+                           {"role": "secondary", "place": "Wittenberg", "object": "Tank Farm", "x": 3200, "y": 100}]}
+    ctx = HudContext(theater="CE", grid=np.full((16, 16), 8, np.uint8), mission=mission, wps=wps)
+    hud = Hud(ctx)
+    fr = frame(); fr = HudFrame(fr.t, fr.state, {**fr.view, "wps": wps, "leg": 1, "phase": "cruise"}, None)
+    hud.update(fr)
+    s = text(hud.render(160, 50))
+    assert "next: PRIMARY run-in" in s and "PRI Tank Farm Liberec" in s and "SEC Tank Farm Wittenberg" in s and "game /" in s
+    hud.update(HudFrame(T0 + 1, fr.state, {**fr.view, "leg": 4}, ((0, 0, 0, 8, 0, 0), (10, 5, 5, 10, 0x80, 3), (20, 5, 5, 10, 0x40, 3))))
+    s = text(hud.render(160, 50))
+    assert "next: Landing (Leck)" in s and "PRI Tank" not in s
 
 
 def test_history_period_and_ratios():

@@ -400,3 +400,31 @@ at 25 km to -1.8 by 12 km and held -1.5 to the aim point: roll sd 0.3-0.5 deg an
 deg/s at 200 kt (0.08 assumed). Now in the pilot: `Command.bank_taps` + `HeadingHold._bank_step` (key down for one tick, tap gap 0.5 s, bank command limit 10 deg, rate cap 1.0 deg/s beyond 6 km and
 0.5 inside), set by Landing on the approach/drop states. The circuit and go-around still use the old rate loop (the circuit's 4 deg/s turn needs a bank this gain model puts above any limit). NOT flown yet
 through the pilot's own tick (~0.16 s, so a tap may span two frames) or at landing speed with flaps down.
+
+## A held roll key cancels a pitch tap; the final's keyboard market (2026-11-11)
+
+Established from the landing key log (`<id>.keys.txt`, added 2026-11-10) of loop run 1110_134746 (nav 1794336570), Veteran, Leck final: of the nose-up taps
+of 0.3 s or more, 11 sent with no roll key down raised the pitch by +2.29 deg on average (next tick), 14 sent with a roll key down by -0.20 deg. The bank
+taps held a roll key almost continuously: the pilot tick is ~0.6 s, longer than the 0.5 s tap gap, so the key was released and pressed again in the same
+tick. Both 2026-11-09/10 final-approach crashes show 14 deg of nose-up commanded with the pitch stuck at 0-3 deg. (Not checked: why the pre-bank-tap rate
+loop, which also held roll keys, did not show this; other speeds, flaps-up, Elite.)
+
+Fix (pilot/market.py, Landing approach/drop): a pitch tap and a roll key never mix (`Command.roll_lock`: held roll keys released before the pitch tap, none
+pressed that tick); the bank tap is never pressed in the tick it was released. Pitch and roll bid `need x (0.05 + 1/time_to_their_cliff)` (ground for
+pitch; lateral go-around gate or a bank over 16 deg for roll); a go-around bids only for an imminent crash (sink over 15 ft/s, under 2.5 s, 15-200 ft).
+Throttle presses are scancodes and not in the market. UNTESTED live.
+
+## Manual landing at a higher keyboard sensitivity; final check before the release (2026-11-11)
+
+Source: the user flew a Leck approach by hand (start 22.5 km out, heading 325, 255 kt, 645 ft, ~107 units off the centreline, Veteran) at a keyboard
+sensitivity above 1, while `fly --no-keys` recorded it (nav 1794448559, read-only). Observed in that log: the offset was closed and the plane was on the
+centreline (heading ~0) by ~11 km out, with banks of about 16-22 deg; it touched down at ~155 kt, nose not up, and stopped in ~9 s with the brakes.
+The user's reading: sensitivity DOES matter for the intercept (the pilot, at sensitivity 1 with a 10 deg bank limit and a 0.5-1.0 deg/s rate cap, overshot the
+same geometry to +30 units and crashed, nav 1794447685); a nose-up flare matters less in this game than in real life; the brake applied while still airborne
+limits the speed (user's observation, NOT verified by us). Not yet built: sensitivity switching in the pilot (pitch gain changes with it too, Ins takes a tick to
+show, level 3 has crashed a flight), the brake as a speed bleed, a landing without the nose-up.
+
+Built: `Landing.CHECK_*` - once, as the release becomes allowed (alt <= 110 ft), the approach is checked for the centreline offset (> 6 units), the offset projected
+to the aim point from the heading (> 10 units), the speed (> 150 kt), gear up, or past the aim point; any of them -> go-around now (full power, climb), while there is
+height. The old gate at 4 km looked at the position only (a plane 6 units off with 15 deg of heading passed it), and the 80 ft check only ran in the approach state,
+so a release 30 units off was committed (the drop state allows no go-around).

@@ -39,7 +39,9 @@ import dataclasses
 from dataclasses import dataclass, field
 
 from f19.core.types import BAY, Action, Command, Toggle
+from f19.rules.flight import CARRIER_DECK_FT, on_carrier_deck
 from f19.pilot.phases import Attack, GunAttack, Landing, Takeoff
+from f19.pilot.phases._common import MAVERICK
 from f19.pilot.reactions.missile import KEYS as CM_KEYS
 
 PRIORITY = {"fly_leg": 0, "fuel_transfer": 5, "takeoff": 10, "attack": 20, "gun_attack": 20, "landing": 30,
@@ -100,6 +102,7 @@ class Arbiter:
         self.phase = "takeoff"
         self.started = False
         self.sp = SpeedEpisodes()
+        self.leg_kt = None                               # the last route leg speed applied (leg_speed)
         self.msnap = None
 
     @property
@@ -112,6 +115,18 @@ class Arbiter:
 
     def _enrich(self, state, **kw):
         return state if self.reads is None else self.reads.enrich(state, **kw)
+
+    # A Maverick run that ends with the target alive and no Maverick loaded (spent on a miss or an "Ineffective", or none
+    # loaded) hands the target to GunAttack rather than the loadout carrying spare missiles (user rule, 2026-11-07: the
+    # 2026-11-06 loop flight spent both on the Radom AirPlane, Maverick v 2 = 50 % "Ineffective", and skipped Katowice).
+    GUN_FALLBACK = True
+
+    def gun_fallback(self, at, state):
+        if not self.GUN_FALLBACK or at.mode != "maverick" or at.record is None or self.reads is None: return False
+        if any(n > 0 for w, n in state.systems.loadout if w == MAVERICK) or at.record in self.strafe_q: return False
+        if self.reads.target(at.record)[2]: return False
+        self.strafe_q.append(at.record)
+        return True
 
     # ------------------------------------------------------------------------------------------------------ tick
     def step(self, state, ctx):
@@ -140,14 +155,17 @@ class Arbiter:
                 if a in (Action.THROTTLE_MAX, Action.THROTTLE_IDLE): tgt = kt_out = None
             if cmd.speed_kt is not None: tgt = kt_out = cmd.speed_kt
             ctx.speed_target = tgt
-        if (m.auto or m.strafe) and state.sensitivity != 1:
-            pass                                          # every phase waits for keyboard sensitivity 1 (the loops press Ins)
+        gun_sens = self.gun.want_sens if self.phase == "strafe" and self.gun is not None else 1
+        if (m.auto or m.strafe) and state.sensitivity != 1 and state.sensitivity != gun_sens:
+            pass                                          # every phase waits for keyboard sensitivity 1 (the loops press Ins); the gun pass flies at 2
         elif m.auto or m.strafe:
             if alt > 50 and self.fuel is not None:        # Extra Fuel: fuel < 500 lb and a tank left
                 fc = self.fuel.step(state, ctx)
                 acts.extend(fc.actions); events.extend(fc.events)
-            if m.auto and self.tko is None and self.phase == "takeoff" and alt < 50:
-                self.tko = Takeoff(self.cruise_kt, self.cruise_ft)
+            if m.auto and self.tko is None and self.phase == "takeoff":
+                carrier = self.fly_leg.takeoff_carrier() or on_carrier_deck(alt, state.speed_kt)
+                if alt - (CARRIER_DECK_FT if carrier else 0) < 50:
+                    self.tko = Takeoff(self.cruise_kt, self.cruise_ft, carrier=carrier)
             if self.tko is not None and not self.tko.done:
                 c = self.tko.step(state, ctx); take(c, "takeoff")
                 if c.done: events.append("takeoff done"); self.fly_leg.takeoff_done = True
@@ -173,6 +191,8 @@ class Arbiter:
                     # back to cruise speed: left off, the throttle stayed at the attack setting (370-390 kt, 2026-10-18)
                     self.attacks_done.add(at.role); self.attack = None; self.phase = "route"
                     tgt = kt_out = self.cruise_kt
+                    if self.gun_fallback(at, state):
+                        events.append(f"{at.role}: no Maverick left and record {at.record} alive - gun attack")
             if self.phase == "route" and self.strafe_q and self.gun is None:   # gun attack on the next radar site
                 x_, y_, dead_ = self.reads.target(self.strafe_q[0])
                 if dead_: events.append(f"record {self.strafe_q.pop(0)} already destroyed")
@@ -185,10 +205,12 @@ class Arbiter:
                     key_ups += ["bs", "down", "up"]       # nav's gun.abort: trigger and stick let go
                     events.extend(f"gun {g.record}: {x}" for x in g.log)
                     self.strafe_q.pop(0); self.gun = None; self.phase = "route"
+                    tgt = kt_out = self.cruise_kt                  # the pass speed off, as after an attack
                     if not self.strafe_q and not m.auto: dec["exit"] = "nav --strafe: done - you have control"
             if m.auto and self.phase == "route" and (self.land_now or self.fly_leg.landing_due(ctx)):
                 base, fix = self.fly_leg.landing_points()
-                self.landing = Landing(base, fix); self.phase = "landing"
+                self.landing = Landing(base, fix, carrier=self.fly_leg.landing_carrier())
+                self.phase = "landing"
             if self.phase == "landing":
                 c = self.landing.step(state, ctx); take(c, "landing")
                 events.extend(c.events)                    # the reasons (short / go-around / eject) were dropped until 2026-11-01
@@ -200,6 +222,16 @@ class Arbiter:
         elif self.phase == "route" and self.fly_leg.wps[ctx.leg][1].startswith("Landing"):
             self.phase = "handover"; dec["handover"] = True; m.hdg = False; m.alt = None
         route_want = want
+        # --- the route's speed: each leg's planned speed_kt (fuel-optimal where safe, slower in enemy cells / near radar)
+        if m.auto and self.phase == "route" and self.fly_leg.mode == "route":
+            lk = self.fly_leg.leg_speed(ctx.leg)
+            if lk and lk != self.leg_kt:
+                self.leg_kt = self.cruise_kt = float(lk)
+                if self.sp.active:
+                    if self.sp.saved is not None: self.sp.saved = self.cruise_kt     # the reaction restores the new leg's speed
+                elif tgt is not None:
+                    tgt = kt_out = self.cruise_kt; ctx.speed_target = tgt
+                    events.append(f"leg speed {lk:.0f} kt")
         # --- reactions (merge on top)
         req = {}                                          # reaction -> speed request (kt or MAX)
         if self.fighter is not None and self.phase in FLYING and alt > 100 and m.hdg:

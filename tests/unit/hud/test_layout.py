@@ -10,7 +10,9 @@ import pytest
 from f19.hud import layout as L
 
 
-GOLD = {"stack": "708d5a4cecbf5012", "layout0": "840d64dd3d176e6a", "layout1": "fc8a26f39090a669"}
+# layout0 / layout1 re-recorded 2026-11-02 when default.toml got compact collapsed panes (expandable HUD panes);
+# before that they matched the old nav_tui (840d64dd3d176e6a / fc8a26f39090a669).
+GOLD = {"stack": "708d5a4cecbf5012", "layout0": "c4f01c75357cc9f2", "layout1": "2201add5b4d2918d"}
 
 
 def test_stack_matches_old_nav_tui():

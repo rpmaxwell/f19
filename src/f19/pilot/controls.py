@@ -133,10 +133,13 @@ class Controls:
         if cmd.pitch_min is not None and now >= self.band_next:
             if pitch < cmd.pitch_min: self.tap(NOSE_UP, 0.6); self.band_next = now + 1.0 / ts
             elif pitch > cmd.pitch_max: self.tap(NOSE_DOWN, 0.5); self.band_next = now + 1.0 / ts
+        if cmd.roll_lock:                                  # the market gave the keyboard to the pitch: a held roll key cancels a pitch tap (key log 2026-11-10)
+            for k in ("left", "right"):
+                if k in self.held: self.up(k)
         if cmd.pitch_deg is not None:
             err = cmd.pitch_deg - pitch
             if abs(err) > cmd.pitch_tol:
-                self.tap(NOSE_UP if err > 0 else NOSE_DOWN, max(0.08, min(0.5, abs(err) / 6.0 / ts)))
+                self.tap(NOSE_UP if err > 0 else NOSE_DOWN, max(0.08, min(0.5, abs(err) / (cmd.pitch_rate or 6.0) / ts)))
         for k, key in (("up", NOSE_UP), ("down", NOSE_DOWN)):
             if cmd.pitch_hold == k and key not in self.held: self.down(key)
             elif cmd.pitch_hold != k and key in self.held: self.up(key)

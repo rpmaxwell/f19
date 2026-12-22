@@ -200,3 +200,29 @@ def test_the_go_around_keeps_full_power_without_the_guard():
     presses = [s.tick().press for _ in range(20)]
     assert not s.loops.guard.active
     assert sum("full power" in p for p in presses) >= 2 and not any("thr" in p for p in presses), presses
+
+
+def test_a_phase_can_ask_for_sensitivity_2_and_the_holds_stay_off_there():
+    """Command.sens (2026-11-12, the gun pass): Ins presses aim at the level the phase asked for (default 1), and at any level but 1 the
+    heading and altitude holds press nothing (their gains are level 1's: a held roll key is ~4x as fast at level 2)."""
+    s = Sim(alt=450.0, vs=0.0, pitch=0.0, guard=False, roll=-5.0, cmd=Command(heading=120.0, rate_cap=0.8, alt=450, sens=2))
+    for _ in range(12): s.tick()
+    assert s.sens == 2 and s.ins == 1, (s.sens, s.ins)                        # one Ins from 1 to 2, then it stays
+    n = len(s.emu.keys)
+    for _ in range(12): s.tick()
+    held = [k for k in s.emu.keys[n:]]
+    assert not [k for k in held if k[1] in ("left", "right", "up", "down")], held   # no roll / pitch key at level 2
+    s.cmd = Command(heading=120.0, rate_cap=0.8, alt=450)                       # the phase lets go: back to level 1 (2 -> 3 -> 1)
+    for _ in range(30): s.tick(read_s=0.5)
+    assert s.sens == 1 and s.ins == 3, (s.sens, s.ins)
+
+
+def test_guard_off_keeps_the_sink_guard_out_of_a_dive():
+    """Command.guard_off: GunAttack flies its own pull-up in the dive; the SinkGuard (7 s to the ground) would take the stick at 350 ft."""
+    cmd = Command(heading=100.0, alt=450, alt_hold=False, guard_off=True)
+    s = Sim(alt=350.0, vs=-50.0, pitch=-5.0, phase="strafe", cmd=cmd)
+    for _ in range(4): s.tick()
+    assert not s.loops.guard.active and not s.events, s.events
+    s2 = Sim(alt=350.0, vs=-50.0, pitch=-5.0, phase="strafe", cmd=Command(heading=100.0, alt=450, alt_hold=False, pitch_deg=None))
+    for _ in range(4): s2.tick()
+    assert s2.loops.guard.active, "without guard_off the guard takes it (the 2026-11-11 pass)"

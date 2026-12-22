@@ -29,7 +29,7 @@
                                                # briefing's deadline (missions with a time limit), else none. If the route
                                                # reaches it late, nav's held speed is raised (cap: 80 % throttle) and its
                                                # burn re-modelled; still late -> a "time limit" error
-    "extra_fuel": 0                            # Extra Fuel tanks in the loadout (0-3), decided after the briefing and
+    "extra_fuel": 0                            # Extra Fuel tanks in the loadout (0-4), decided after the briefing and
                                                # the ordnance screen: +1900 lb each, nav transfers one whenever fuel < 500 lb
   }
 Fuel, speed per leg and the cold-war samples come from fuelplan.py; the radar report (alert per site,
@@ -135,7 +135,7 @@ class Planner:
         ov = dict(spec.get("overrides") or {})
         if "extra_fuel" in spec:
             n = spec["extra_fuel"]
-            if not (isinstance(n, int) and 0 <= n <= 3): raise ValueError(f"extra_fuel must be 0-3 tanks, not {n!r}")
+            if not (isinstance(n, int) and 0 <= n <= 4): raise ValueError(f"extra_fuel must be 0-4 tanks, not {n!r}")
             ov["extra_fuel_bays"] = n
         self.P = profiles.load(spec.get("profile", "mountain_loiter" if self.mode == "mountain_loiter" else "balanced"), ov)
         self.M = mission_dict(mission) or dict(radars=[], targets=[], theater=spec.get("theater"))

@@ -66,7 +66,7 @@ class Reads:
                                       for r in R.read_projectiles(self.db))
         if gun:
             rounds, fs, nslots = R.read_gun(self.db)
-            kw.update(frame_scale=fs, gun_slots=nslots, systems=dataclasses.replace(state.systems, gun_rounds=rounds))
+            kw.update(frame_scale=fs, gun_slots=nslots, gun_impact=R.read_gun_impact(self.db), systems=dataclasses.replace(state.systems, gun_rounds=rounds))
         return dataclasses.replace(state, **kw) if kw else state
 
     def target(self, record): return R.read_target(self.db, record)
@@ -320,6 +320,12 @@ class Runner:
         dec = self._gate_eject(self._dead_stick(state, self._direct(state, dec, ctx), now))
         dec = self._level_then_eject(dec)
         for e in dec.events: self._event(now, e, events)
+        klog = getattr(self.controls, "emu", None)
+        if hasattr(klog, "note"):                    # KeyLog (fly.py): the keys of the landing only, with a state line per tick
+            klog.on = dec.phase == "landing"
+            c = dec.command
+            klog.note(f"TICK alt {state.alt_ft:.0f} kt {state.speed_kt:.0f} pitch {state.att.pitch:+.1f} roll {state.att.roll:+.1f} hdg {state.heading:.1f} "
+                      f"want {c.heading} pitch_deg {c.pitch_deg} tol {c.pitch_tol} bank_taps {c.bank_taps} held {sorted(self.controls.held)}")
         self.controls.apply(dec.command, state, ctx, now)
         for k in dec.key_ups: self.controls.up(k)
         if dec.handover or dec.exit: self.release(roll_level=hdg_on)
@@ -463,7 +469,7 @@ class Runner:
                     gw=list(state.waypoints), sel=state.wp_index, ts=rep.ts, vs=rep.vs,
                     territory=self.side(*p) if self.side else None, rate=rep.rate, rate_cmd=rep.rate_cmd,
                     rolling=f"rolling {hk}" if hk else "", phase_log=list(self.phase_log),
-                    sens_msg="" if rep.sens_ok else f"KYBD SENSITIVITY {rep.sens} -> setting 1",
+                    sens_msg="" if rep.sens_ok else f"KYBD SENSITIVITY {rep.sens} -> setting {rep.want_sens}",
                     route_left_km=(dist(p, b) + sum(dist(W[j][0], W[j + 1][0]) for j in range(leg, len(W) - 1))) / K)
 
     def _frame(self, now, state, dec, rep, route, snap, events):

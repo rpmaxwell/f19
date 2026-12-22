@@ -38,6 +38,7 @@ from f19.memory import reader as MR
 from f19.pilot.arbiter import Arbiter
 from f19.pilot.controls import Controls
 from f19.pilot.loops import Loops, Modes, SpeedHold
+from f19.pilot.keylog import KeyLog
 from f19.pilot.phases import FlyLeg, GunAttack
 from f19.pilot.reactions import CmKeys, FighterWatch, FuelTransfer, MissileWatch, TerrainEscape
 from f19.pilot.runner import GAME_WP_NAMES, MemLog, Reads, Runner, StaticRoute, terrain_ahead_probe
@@ -130,11 +131,16 @@ def build(args, reader, emulator, clock, s0, *, sleep=time.sleep, wall=time.time
         live = MR.read_sites(reader.emu); p0 = s0.xy
         for w in args.strafe.split(","):
             rec = min((r for r in live if r not in strafe), key=lambda r: dist(p0, live[r]), default=None) if w == "nearest" else int(w)
-            if rec is None or rec not in live: say(f"fly --strafe: record {w} is not a live radar site - skipped"); continue
+            if rec is not None and rec not in live:                    # a mission target (Tank Farm, ...) is not a radar site: read its record
+                x_, y_, dead_ = reads.target(rec)
+                if x_ or y_: live[rec] = (x_, y_)
+                if dead_: say(f"fly --strafe: record {w} is already destroyed - skipped"); continue
+            if rec is None or rec not in live: say(f"fly --strafe: record {w} is not a live target - skipped"); continue
             strafe.append(rec)
         if not strafe: raise SystemExit("fly --strafe: nothing to attack")
     escape = TerrainEscape(lambda p_, h_, a_, mk_: probe(p_, h_, a_, max_km=mk_, margin_ft=TerrainEscape.MARGIN_FT)) if probe else None
-    arb = Arbiter(fly, modes, speed=speed, reads=reads, cruise_kt=cruise_kt, cruise_ft=cruise_ft, attacks=attacks,
+    arb = Arbiter(fly, modes, speed=speed, reads=reads, cruise_kt=cruise_kt, cruise_ft=max(cruise_ft, 450.0),   # takeoff climbs to >= 450 ft (tested); the route holds cruise_ft
+                  attacks=attacks,
                   attack_now=args.attack_now, land_now=args.land_now, done=[r for r in (args.done or "").split(",") if r],
                   strafe=strafe, fuel=FuelTransfer(), fighter=FighterWatch((lambda x_, y_: (gbyte(x_, y_) >> 2) & 3) if gbyte else None, gbyte),
                   missile_mode=args.missile_watch, missile_factory=lambda mode: MissileWatch(mode, gbyte), cmkeys=CmKeys(),
@@ -248,6 +254,7 @@ def live(args, *, connect_fn=None, reader_factory=MemoryReader, say=None, sleep=
                 say("fly --no-keys: reading the live game, NO key is sent (the key stream goes to logs/nav/<id>.keys.txt)")
             probe = Controls(keys)
             sinks, runner, rid = [], None, str(int(wall()))
+            if not args.no_keys: keys = KeyLog(keys, logs / "nav" / f"{rid}.keys.txt", clock)   # keys sent during the landing -> <id>.keys.txt
             try:
                 tmp = Runner.__new__(Runner)                  # settle needs only reader / controls / say / sleep / wall
                 tmp.reader, tmp.controls, tmp.say, tmp.sleep, tmp.wall = reader, probe, say, sleep, wall

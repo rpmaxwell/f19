@@ -23,6 +23,7 @@ from f19.core.units import GAME_PER_WALL
 from f19.rules import landing_profile as LP
 from f19.rules.flight import CARRIER_DECK_FT
 
+from f19.pilot import market as MK
 from f19.pilot.phases._common import K, SpeedIntent, bearing, command_of, want_toggle, wrap
 
 
@@ -39,6 +40,9 @@ class Landing:
     STALL_BAND = 12.0                          # kt: the live stall (ds:9B82) is clamped to the configuration's value +- this, low-passed
     STALL_TAU_S = 3.0
     GATE_KM, GATE_ALT_OVER, GATE_KT, GATE_XT = 4.0, 70.0, 180.0, 6.0
+    # the final check before the release (units: the box is +-5). CHECK_ALT = REL_MAX_ALT: it runs the moment the release is allowed, so the release
+    # itself is unchanged (at 90 ft the closed-loop sims released ~0.04 km later); the live releases were at 82-86 ft.
+    CHECK_ALT, CHECK_XT, CHECK_PRED, CHECK_KT = 110.0, 6.0, 10.0, 150.0
     SINK_GUARD_MIN_ALT = 120                   # SinkGuard backs the approach above this height only: its pull-up would fight the drop
     # --- rollout / go-around / circuit (unchanged from the 2026-11-07 work)
     GA_XTRACK, GA_PAST_UNITS, FLARE_ALT = 8, 80, 25
@@ -71,7 +75,7 @@ class Landing:
         self.aim = (base[0], base[1] + self.s * self.AIM_UNITS)
         self.hist, self.hist_vs = [], None
         self.far_alt, self.stall_f, self.stall_t, self.next_tap = None, None, None, 0.0
-        self.gate_done = False
+        self.gate_done = self.final_ok = False
         self._carry = []                                    # event lines from a go-around decided in a nested step
         self.done = False
 
@@ -122,7 +126,20 @@ class Landing:
                 thr.set(v_tgt); out["thr_floor"] = self.THR_FLOOR
                 # --- release or go around
                 drop_km = LP.drop_distance_km(alt, kt, False, self.DROP_PITCH, stall)
-                if alt <= self.REL_MAX_ALT and to_aim <= drop_km:
+                # --- the final check (2026-11-11, user): at CHECK_ALT, before the release, is this approach going to make it? If not, full power
+                # and a go-around NOW, while there is height to climb out (the 1794447685 run released 30 units off the centreline at 86 ft, in the
+                # drop, where no go-around is allowed). The offset at the aim point is projected from the heading: 15 deg is 17 units over 4 km.
+                if alt <= self.CHECK_ALT and not self.final_ok:
+                    hdg_err = wrap(hdg - self.rwy)
+                    pred = xt + math.tan(math.radians(max(-45.0, min(45.0, hdg_err)))) * max(0.0, to_aim) * K
+                    bad = [t for t, c in ((f"{xt:+.0f} units off the centreline", abs(xt) > self.CHECK_XT),
+                                          (f"{pred:+.0f} units off at the aim point (heading {hdg_err:+.0f} deg)", abs(pred) > self.CHECK_PRED),
+                                          (f"{kt:.0f} kt", kt > self.CHECK_KT), ("gear up", bool(f.flags & GEAR_UP)),
+                                          (f"{-to_aim:.2f} km past the aim point", to_aim < -self.GA_PAST_UNITS / K)) if c]
+                    if bad: return self._around(f"final check at {alt:.0f} ft failed: " + ", ".join(bad), state, ctx)
+                    self.final_ok = True
+                    events.append(f"landing: final check ok at {alt:.0f} ft ({xt:+.0f} units, {pred:+.0f} at the aim point, {kt:.0f} kt)")
+                if alt <= self.REL_MAX_ALT and self.final_ok and to_aim <= drop_km:
                     self.state = "drop"; thr.idle(acts)
                     events.append(f"landing: release at {alt:.0f} ft, {kt:.0f} kt, {to_aim:.2f} km to the aim point (drop {drop_km:.2f} km)")
                 elif alt > self.REL_MAX_ALT and to_aim <= LP.drop_distance_km(self.REL_MAX_ALT, kt, False, self.DROP_PITCH, stall) - 0.3:
@@ -153,9 +170,21 @@ class Landing:
             if "pitch_deg" not in out and alt > 0: out["pitch_deg"], out["pitch_tol"] = state.att.pitch, self.P_TOL     # zero error: no tap
             err = pitch_cmd - state.att.pitch
             if abs(err) > self.P_TOL and now >= self.next_tap and alt > 0:
-                out["pitch_deg"] = state.att.pitch + (err if err > 0 else err * self.DOWN_TAP_SCALE)
-                out["pitch_tol"] = self.P_TOL
-                self.next_tap = now + self.TAP_GAP_S + min(0.5, abs(err) / (5.6 if err > 0 else 2.4))
+                # --- the market (pilot/market.py): this tick's keyboard goes to the pitch tap or to the roll; a pitch tap and a roll key never mix
+                turn = wrap(want - hdg)
+                b_cmd = MK.bank_cmd(turn, out["rate_cap"], spd)
+                pb = MK.pitch_bid(err, self.P_TOL, alt, vs)
+                rb = MK.roll_bid(state.att.roll, b_cmd, xt, drift, self.GA_XTRACK, alt)
+                gb = MK.go_around_bid(alt, vs) if self.state == "approach" else MK.Bid("go-around", 0.0)
+                win = MK.award(gb, pb, rb)
+                if win is not None and win.axis == "go-around":
+                    return self._around("imminent crash - " + win.why, state, ctx)
+                if win is not None and win.axis == "pitch":
+                    out["pitch_deg"] = state.att.pitch + (err if err > 0 else err * self.DOWN_TAP_SCALE)
+                    out["pitch_tol"] = self.P_TOL
+                    out["roll_lock"] = True
+                    self.next_tap = now + self.TAP_GAP_S + min(0.5, abs(err) / (5.6 if err > 0 else 2.4))
+                # roll won: no pitch tap this tick (the bank tap goes out in the loops), and next_tap stays due so the pitch is served next tick
             if alt < 60 and abs(state.att.roll) > 8 and abs(xt) <= 5: out["want"] = hdg   # aligned: wings level first
             if alt == 0 or (self.carrier and alt <= 0):
                 thr.idle(acts); self.state = "rollout"
@@ -204,7 +233,7 @@ class Landing:
                 aligned = abs(xt) <= self.CIRCUIT_XT and abs(wrap(hdg - self.rwy)) <= self.CIRCUIT_HDG
                 aligned = aligned and spd <= self.GATE_KT + 10          # slow enough to configure: run 5 began its approaches at 243-248 kt, gear up, and failed the gate
                 if aligned and to_aim >= self.GATE_KM + 2.0:
-                    self.state = "approach"; self.far_alt = None; self.gate_done = False
+                    self.state = "approach"; self.far_alt = None; self.gate_done = False; self.final_ok = False
                     self.hist, self.stall_f, self.next_tap = [], None, 0.0
                     events.append("landing: circuit done - new approach")
                 elif to_aim < self.GATE_KM + 2.0:                  # turned in too late to be aligned: out again

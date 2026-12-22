@@ -80,3 +80,27 @@ def test_arm_refuses_to_start_off_the_arming_screen():
 @pytest.mark.parametrize("highlight,key", [((0, 0), "enter"), ((1, 0), "down"), ((0, 1), "enter")])
 def test_debrief_never_enters_on_review_mission(highlight, key):
     assert debrief_key(highlight) == key
+
+
+def test_tasks_flag_limits_the_deal():
+    import argparse
+    from f19.cli.loop import make_spec
+    ns = lambda **kw: argparse.Namespace(**{"length": None, "no_sa14": False, "tasks": "both", **kw})
+    assert make_spec(ns()).kinds == ("photo", "destroy")
+    assert make_spec(ns(tasks="photo")).kinds == ("photo",)
+    s = make_spec(ns(tasks="destroy", length="x10+", no_sa14=True))
+    assert s.kinds == ("destroy",) and s.buckets == {"x10", "x11"}
+    assert make_spec(ns(tasks="destroy"), ("photo",)).kinds == ("photo",)      # an explicit override still wins
+
+
+def test_plan_verdict():
+    from f19.cli.loop import plan_verdict
+    ok = "expected (duty cycle 38%)         : max alert 0, network alert 0%, launch possible 0%\nrating estimate (x): base 367, score 2014-2021 (y)\n"
+    assert plan_verdict(ok, 1800) is None
+    assert "under 2100" in plan_verdict(ok, 2100)
+    assert "SA-14" in plan_verdict("!! PREDICTED SA-14 launch: 4 min\n" + ok, 1800)
+    assert "network alert 100%" in plan_verdict(ok.replace("alert 0%", "alert 100%"), 1800)
+    four = ok.replace("network alert 0%", "network alert 4%")
+    assert "network alert 4%" in plan_verdict(four, 1800)
+    assert plan_verdict(four, 1800, max_alert=10) is None
+    assert plan_verdict("nothing", 1800) == "no rating estimate in the report"

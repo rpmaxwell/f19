@@ -22,7 +22,7 @@ DEFAULTS = dict(
     # --- hard limits (validator rejects a route that breaks one) ---
     min_turn_radius_km=RADIUS_FLOOR_KM,   # at corner_kt
     fuel_loaded_lb=10000.0,    # internal fuel at takeoff (EGAME 0x3cce sets 10000)
-    extra_fuel_bays=0,         # Extra Fuel tanks carried (0-3; plan.json "extra_fuel" sets it): +1900 lb each, transferred
+    extra_fuel_bays=0,         # Extra Fuel tanks carried (0-4; plan.json "extra_fuel" sets it): +1900 lb each, transferred
                                # by nav when fuel < 500 lb (phases.FuelTransfer); no weight, no EMV until then
     landing_reserve_lb=1000.0, # must be left at landing (the score doesn't need it: see the report's cost line)
     cruise_ft=250.0,           # the one altitude, whole flight (2026-11-03: altitude barely moves radar exposure; speed does).

@@ -30,3 +30,5 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 *.log
+
+.claude/settings.local.json

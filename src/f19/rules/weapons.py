@@ -59,6 +59,26 @@ def compat(matrix, weapon, category):
     return v - 256 if v > 127 else v
 
 
+GUN = 18                      # loadout index of the 20 mm gun
+
+
+def target_value(theater, weapon, name):
+    """Matrix value of loadout index `weapon` against the theater's target called `name` (spaces and case ignored, so
+    "Tank Farm" = "TankFarm"), from the .WLD category table A at name_start(full) - 557 (the table EGAME uses, see
+    docs/game/weapons.md CORRECTION 2026-11-03; gamedata.wld.categories is the generator's table C). None = no such name."""
+    from f19.gamedata import wld
+    b = wld.wld_bytes(theater); i = wld.name_start(b, full=True)
+    names = [n.decode("latin-1") for n in b[i:].split(b"\0")]
+    key = "".join(name.lower().split())
+    for k, n in enumerate(names, 1):
+        if n and "".join(n.lower().split()) == key and k < 100 and b[i - 557 + k] & 15:
+            return compat(tables()[1], weapon, b[i - 557 + k])
+    return None
+
+
+def gun_value(theater, name): return target_value(theater, GUN, name)
+
+
 # --- release geometry -------------------------------------------------------------------------------------------------
 U = 65536 / 360                                       # game angle units per degree
 

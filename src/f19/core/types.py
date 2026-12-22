@@ -507,6 +507,7 @@ class Command:
     bank_max: float | None = None        # deg
     roll_hold: bool | None = None        # False: release the roll keys
     bank_taps: bool | None = None        # True: HeadingHold flies the heading with single-frame BANK taps (landing final, 2026-11-09), not the rate loop
+    roll_lock: bool | None = None        # True: no roll key this tick - released before the tick's pitch tap, none pressed (pilot/market.py, 2026-11-11)
     alt: float | None = None             # hold altitude, ft
     alt_cap: float | None = None
     alt_min: float | None = None
@@ -539,8 +540,12 @@ class Command:
     pitch_deg: float | None = None       # one tap THIS tick toward pitch_deg if |pitch_deg - pitch| > pitch_tol, held
     pitch_tol: float | None = None       #   clamp(|err| / 6.0 / time_mult, 0.08, 0.5) s (GunAttack; it spaces them itself)
     pitch_hold: str | None = None        # "up" / "down": keep that pitch key held while set; released the tick it isn't
+    pitch_rate: float | None = None      #   deg of pitch per s of key for that tap's size (default 6.0, level 1; GunAttack at level 2 sends 11)
     gun_fire: bool | None = None         # Backspace trigger: True held, False released, None no opinion (released on done)
     gun_repress: bool | None = None      # with gun_fire True: release + press the trigger this tick (no typematic repeat)
+    sens: int | None = None              # keyboard sensitivity (Ins) the phase wants: None = 1. At any other level the heading / altitude holds are off
+                                         #   (their gains are level 1's) and the loops only press Ins toward it (GunAttack at 2, 2026-11-12)
+    guard_off: bool | None = None        # True: the SinkGuard stays out of this phase tick (the phase flies its own pull-up: GunAttack's dive)
     events: tuple = ()                   # mission-log lines this tick (phase .log lines / reaction event texts)
 
     @classmethod

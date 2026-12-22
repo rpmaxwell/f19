@@ -7,7 +7,7 @@ are for layout authors and a future auto-layout: min_w / min_h, pref_w / pref_h 
 `keys` lists the keys the widget handles in `handle_key(ch)` (map overlays, zoom); the HUD offers every key to every
 widget of the layout set first, then handles Tab / z / l / ? itself.
 """
-from f19.hud.screen import FG, GRN
+from f19.hud.screen import DIM, FG, GRN
 
 REGISTRY = {}
 
@@ -22,12 +22,15 @@ class Widget:
     min_w, min_h = 10, 1
     pref_w = pref_h = None
     keys = ""
+    expandable = False                  # has a detail view: `e` toggles it (Hud.expanded)
 
     def __init__(self, ctx):
         self.ctx = ctx
 
     def title(self, view):
-        return [(f" {self.name} ", GRN), (self.title_extra(view), FG)]
+        out = [(f" {self.name} ", GRN), (self.title_extra(view), FG)]
+        if self.expandable: out.append(("[less: e] " if self.name in view.hud.expanded else "[more: e] ", DIM))
+        return out
 
     def title_extra(self, view): return ""
 
@@ -43,6 +46,10 @@ class Widget:
 
 
 class TextWidget(Widget):
+    expandable = True
+
+    def expanded(self, view): return self.name in view.hud.expanded
+
     def lines(self, view, w, h):
         return []
 

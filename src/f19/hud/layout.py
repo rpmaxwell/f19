@@ -110,8 +110,9 @@ class Node:
         if self.widget is not None: return [self.widget]
         return [w for c in self.children for w in c.widgets()]
 
-    def place(self, box, out):
-        """Leaves' boxes into out {widget: Box}, in tree order."""
+    def place(self, box, out, grow=()):
+        """Leaves' boxes into out {widget: Box}, in tree order. grow: widgets that take a share of what is left whatever
+        their `size` (the expanded panes)."""
         if self.widget is not None: out[self.widget] = box; return out
         rows = self.axis == "rows"
         lo, hi = (box.y0, box.y1) if rows else (box.x0, box.x1)
@@ -119,9 +120,10 @@ class Node:
         items = []
         for i, c in enumerate(self.children):
             want = c.size if c.share is None else max(c.min, int(span * c.share) - 1)
+            if c.widget in grow: want = None
             items.append((i, want, c.min, c.keep))
         for i, (a, b) in stack(lo, hi, items).items():
-            self.children[i].place(Box(box.x0, a, box.x1, b) if rows else Box(a, box.y0, b, box.y1), out)
+            self.children[i].place(Box(box.x0, a, box.x1, b) if rows else Box(a, box.y0, b, box.y1), out, grow)
         return out
 
 
@@ -166,11 +168,11 @@ class LayoutSet:
             lay = self.by_name[lay.fallback]; hops += 1
         return lay
 
-    def rects(self, index, W, H, zoomed=None):
-        """{widget: Box} for the frame; zoomed = a widget name drawn alone (tmux prefix-z)."""
+    def rects(self, index, W, H, zoomed=None, grow=()):
+        """{widget: Box} for the frame; zoomed = a widget name drawn alone (tmux prefix-z); grow = expanded widgets."""
         y1 = H - 2 if self.status_bar else H - 1
         if zoomed: return {zoomed: Box(0, 0, W - 1, y1)}
-        return self.resolve(index, W, H).root.place(Box(0, 0, W - 1, y1), {})
+        return self.resolve(index, W, H).root.place(Box(0, 0, W - 1, y1), {}, grow)
 
 
 def parse(text, name="layout", path=None):

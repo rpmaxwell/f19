@@ -99,3 +99,77 @@ options that used to pass came out with errors. The CE change was not isolated t
 Open ideas: knoll clearance (data-driven, nav p95 2.5 km), disc dilation and the violations() counting bug are each
 small and probably right on their own, but each needs a CE regression run before it lands; the Shiraz-type pocket
 probably needs attack bearings checked for 20 km turning room rather than repair heuristics.
+
+## Real-world mapping, scale, borders and relief (2026-11-03)
+
+How established: least-squares similarity fit (scale, rotation, offset) of the named places in `logs/theater/<TH>.json` (game x,y) against
+real lat/lon (my own coordinates, 12-49 places per theater), then eyeballing the decoded height grids (`<TH>_terrain.npz`) and the WLD territory
+grid against known geography. Fit script was scratch, not committed. Veteran/Elite not relevant (static map data).
+
+| theater | game-km : real-km | rotation | 512 km map covers (real) | rms place error | centre |
+|---|---|---|---|---|---|
+| CE | 1 : 2.2 | +1.7 deg | ~1130 x 1150 km | ~66 km | 51.3N 14E (Berlin-Leipzig-Cottbus-Prague region) |
+| NC | 1 : 2.0 | +0.5 | ~1040 x 980 km | ~70 km | 67.6N 30.5E (Kola / N Finland) |
+| LB | 1 : 2.2 | +2.5 | ~1070 x 1260 km | ~71 km | 30.7N 17.8E (Gulf of Sirte) |
+| PG | 1 : 2.3 | 0 | ~1220 x 1150 km | ~79 km | 29N 50.7E (head of the Gulf) |
+
+- **Orientation:** north-up, x east, **y increases southward** (Copenhagen y 5440, Munich 29504; Esfahan y 704, Muscat y 31424). No real rotation
+  (<3 deg, within the noise).
+- **Scale:** the map is a 32768 x 32768 unit square = 512 x 512 game km, but the game compresses real geography about **2.2 : 1** (Berlin-Warsaw is 256 game km,
+  520 real km; Berlin-Munich 224 vs 504). Distances, fuel and speeds are all in game km, so a flown "500 km" is ~1100 km of real Europe.
+  The scale is not exactly uniform (CE x 0.453, y 0.445; LB x 0.481, y 0.406; NC x 0.49, y 0.52) and this is a designer's sketch, not a projection.
+- **Place accuracy is limited by a lattice:** most place coordinates sit on a 2048-unit (32 game km = ~70 real km) grid plus a small offset
+  (Berlin 11456,15168; Prague 17600,23360; Dresden 13504,19264), so every city is up to +-35 real km off, and some drift further
+  (Wittenberg 159 km, Polyarnyy 177, Ad Diwaniyah 183). Relative order is mostly right; some neighbours swap (Olenegorsk / Kirovsk / Monchegorsk in NC).
+  Libya's Sigonella, Suda Bay and Halfar (and Crete / Sicily / Malta) are shoved to the map edge, off the fit.
+- **Political boundaries are not drawn at all in flight.** The only side/border data we have is the WLD 16x16 territory grid: one byte per 32 km cell
+  (side + terrain type). So a border is a staircase of 70 real-km steps. CE: 39 of 40 cities with a known 1980s side land in the right side. The one miss
+  is Vienna (Austria, neutral) which is NATO-side. The East/West German line falls at x ~ 8192 (cell col 4), within roughly +-0.7 deg of the real
+  inner-German border; the Polish/Czech/Hungarian east is all enemy. NC: Norway (F) / Sweden+Finland (grid value 1, unnamed in `SIDE`) / USSR (E) in
+  three vertical stripes; the Finnish-Soviet line is near x 12288 (about 27E vs ~29-30E real). LB: only a coast strip is "neutral"; everything south of
+  the sea is enemy, i.e. Libya = enemy, no Egypt/Tunisia/Chad. PG: Iran enemy, Saudi side friendly, Iraq/Kuwait enemy, Gulf states neutral/friendly,
+  roughly right but **PG's grid is the one the refactor notes say is shifted by 7 bytes**, so I would not trust its borders until that is settled.
+  The briefing map art (`CEUROPE.SPR`, `NCAPE.SPR`, `LIBYA.SPR`, `PERSIAN.SPR`) is a separate bitmap we have not decoded, so how well its drawn coastlines/borders
+  match reality is **untested**.
+- **Mountains line up with real ranges, but as stylised diamonds.** The decoded relief is a few dozen big tile-aligned diamond solids, not a DEM.
+  CE: Alps along the south edge (south of Memmingen / Munich, ~50-60 km short of reality is within error), Erzgebirge/Sudetes band between Leipzig,
+  Prague and Katowice, Carpathians along y~26000 (Bruno-Krakow-Budapest); the Harz, Black Forest and Bohemian Forest are absent. NC: thin
+  slivers along the Norwegian-Swedish Scandes (Kautokeino) and one at Khibiny (next to Kirovsk, matches). LB: Jebel Nafusa (south of Tripoli / Yafran) and
+  Jebel Akhdar (Benghazi / Al Bayda) both appear, plus a field south of Sirt (Haruj); everything else is flat. PG: the Zagros as a NW-SE diagonal from Esfahan to
+  Kerman, plus Hajar/Oman at Muscat; the Arabian side is flat.
+- **Heights are not scaled with the 2.2 : 1 horizontal compression.** Game max: CE 12288 ft (real Alps ~15,780 ft; Zugspitze 9,718, Grossglockner
+  12,460), NC 6144 (Kebnekaise 6,900), LB 1536 (Jebel Akhdar ~2,900), PG 6144 (Zagros crests 10-14,000 ft). So CE is about right, PG and LB are low. Because the
+  horizontal scale is squeezed and the vertical is not, the game's mountains are about twice as steep as the real ones.
+- **Untested:** the briefing map art; whether coastlines (Baltic, Gulf) are drawn anywhere in the 3D world (the height grid has no sea, only the WLD terrain bits do);
+  the rest of the NC grid value 1.
+
+## Sides by country, all four theaters; PG grid bug confirmed (2026-11-07)
+
+How established: every named place's WLD territory-grid cell side vs the place's real country (country assigned by me), in `research/notebooks/theater_geography.ipynb`
+(section 5b). Static data, so difficulty is irrelevant.
+
+- **CORRECTION to the 2026-11-03 section above:** I called the PG borders "roughly right but the grid may be shifted". The shift is real: `wld.grid("PG")` anchors on "Abbas"
+  instead of "Bandar Abbas", is 7 bytes off, contains ASCII bytes (66, 97, 100, 110, 114) and has **115 of 256 cells wrong** (same as the refactor notes). Correct grid:
+  anchor on `wld.name_start(b, full=True)`, i.e. `b[i-1-256:i-1]`. **The library is not changed** (a behaviour fix; planner PG results will change). CE, NC and LB are unaffected.
+- **Who is what** (corrected PG grid): CE friendly = West Germany, Denmark, France, Austria; enemy = East Germany, Poland, Czechoslovakia, Hungary, USSR. NC friendly = Norway, **Sweden**;
+  enemy = USSR; **Finland = side 1**. LB enemy = all of Libya (19 places); friendly = Sicily (Sigonella) and Crete (Suda Bay) only; Malta's Halfar cell is neutral.
+  PG enemy = **Iran and Iraq** (26 places); friendly = Saudi Arabia (6 places) and Abu Dhabi; **Kuwait City and Muscat = side 1**; Bahrain, Qatar, Dubai, Ruweiss and Tarif sit in neutral cells.
+- **Side 1** occurs only for Finland, Kuwait and Oman (a few small non-aligned states next to the front). Its effect on scoring, capture or kills is **still not decoded**.
+- **Neutral (2)** cells are water by position (sea: 45% of LB, 34% of NC, 19% of PG, 13% of CE); in PG they also catch coastal and island cells, so **Bahrain, a home airbase, is a neutral cell** (kills there cost 25).
+- **Every SAM site is in an enemy cell** in all four theaters (CE 17, NC 15, LB 9, PG 13), none in friendly, neutral or side-1 cells. Record classes: airbase CE 277 / NC 275 / LB 286 / PG 288; SAM 294 / 292 / 305 / 308.
+- Untested: whether the game treats side 1 differently from neutral in END.EXE's `gridFlags & 3` uses.
+
+## 1988 country borders over the territory grid (2026-11-07)
+
+How established: CShapes 2.0 (Schvitz et al. 2022, CC BY-NC-SA 4.0, kept in `$F19_DATA/geo/`, not in the repo) filtered to 1 Jan 1988 by `research/scripts/make_borders_1988.py`
+(34 countries), pushed through three real-to-game transforms (similarity fit, affine, thin-plate-spline warp on the named places), then a majority-country vote per 32 km cell
+(`research/notebooks/theater_geography.ipynb`, section 6). Static data; difficulty irrelevant. Transform fit error at the named places: similarity 66-79 real km rms, warp 20-45.
+
+- **The territory grid is a hand-made raster of the real 1988 map.** Coasts and borders sit on colour changes to within a cell in all four theaters. Share of land cells whose side
+  equals their country's usual side: CE 93-95%, NC 87-91%, LB 99-100%, PG 91-93%, **the same under all three transforms**.
+- **One side per country:** CE Poland 63/63, Czechoslovakia 26/26, Hungary 9/9, USSR 12/12 enemy; FRG 38/43 and GDR 18/20 as expected (misses are border cells); Denmark, Sweden, France, Switzerland (2/2)
+  friendly; Austria 9/12 friendly. Libya 123/123 and Iran 122/122 enemy. The West's neutrals (Austria, Sweden, Switzerland) are **friendly**, not neutral. New: Switzerland.
+- **Neutral (2) = sea, but coastal waters follow the coast's owner.** Mostly-sea cells: CE 33/44 neutral (8 friendly, 3 enemy); NC 84/124 neutral (24 enemy off Kola, 11 friendly off Norway, 5 side 1);
+  LB 114/132 neutral; PG 28/51 neutral and **23 enemy** (Iran's coast). Neutral coastal cells in PG (Saudi 10, UAE 5, Qatar 2) look like coast painted as sea, not politics.
+- **Side 1 marks a country:** Finland 28/36 cells; Kuwait and Oman in the Gulf. Its scoring effect is still undecoded.
+- Caveats: the 1988 coastlines are CShapes' resolution; 5-37 of 256 cells change majority country between transforms (the conclusions above do not); the warp is partly circular for city cells.

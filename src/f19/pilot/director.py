@@ -296,6 +296,7 @@ class FlightDirector:
         self.bail_fractions = {**BAIL_FRACTION, **(bail_fractions or {})}
         self.arrive_km = {**ARRIVE_KM, **(arrive_km or {})}
         self.clock = clock
+        self._left_landing = False               # airborne and outside the landing's arrival circle at least once
         self.ref_points = [p.to_dict() for p in reference.points]
         self.meta = ActivePlan("reference", "reference", ref=self._reference_estimator(reference))
         self.earning_sources = [self._target_options, self._loiter_options]
@@ -390,7 +391,12 @@ class FlightDirector:
         w = P.get(WaypointKind.LANDING)
         if w is not None and w.status is WaypointStatus.PENDING:
             near = math.dist(state.xy, w.pos) / K < self.arrive_km.get(WaypointKind.LANDING, 0.0)
-            if getattr(decision, "phase", "") in ("landed", "handover") or (near and state.alt_ft < 300): mark(WaypointKind.LANDING)
+            # the arrival circle counts only after the plane has been airborne and outside it: takeoff and landing share an
+            # airfield, so on the runway and just after liftoff the plane is "arrived" (2026-11-03: LANDING marked reached
+            # at t=14, every replan then ended at the last target)
+            if not near and state.alt_ft > 100: self._left_landing = True
+            if getattr(decision, "phase", "") in ("landed", "handover") or (near and self._left_landing and state.alt_ft < 300):
+                mark(WaypointKind.LANDING)
         for k in ch: self.log.append(f"waypoint {k.value}: reached")
         return ch
 

@@ -21,6 +21,7 @@ class StatusBar(Widget):
         for i, n in enumerate(hud.panes):
             s = f"{i}:{n}{'*' if n == hud.focus else ''}{'Z' if n == hud.focus and hud.zoomed else ''} "
             x += screen.put(x, y, s, (255, 255, 255) if n == hud.focus else STATUS_FG, STATUS_BG)
+        x += screen.put(x, y, " e:expand E:all ", STATUS_FG, STATUS_BG)
         now = c.get("now")
         clock = time.strftime("%H:%M:%S", time.localtime(now) if now is not None else time.localtime())
         right = f" {c['tod']}  alt {c['alt']} ft  {c['kt']} kt  hdg {c['hdg']:03.0f}  {clock} "

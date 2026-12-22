@@ -141,3 +141,32 @@ dealt the predicted mission (Leck, photograph Tank Farm at Cottbus and SAM Radar
 the one the generator uses** (the "untested" note above). Three Selectors from the briefing reached arming on Arming Complete. The
 reader then warned of two differing mission copies in memory (0x18D52, 0x4865E) and chose the one matching the deal. The debrief
 map with the cursor on Review Mission (`down` before `enter`) was not exercised: the user had already left the map.
+
+## Change assignment wizard (2026-12-21)
+Established live: one probe (state logged after every key) and then a 26-run capture driven by
+`research/notebooks/finding_state_in_memory.ipynb` (`LiveDriver`), user watching. Difficulty does not apply to these screens;
+the pilot record held Veteran when we started.
+- **Route from the roster** (`ds:CA6A` = 1): `enter` (select pilot, Mission Assignment) -> `up` (Change assignment) -> `enter`.
+  Five screens follow, in this order: theater, rules of engagement (era), mission type, opponents, landings. `up`/`down` move, `enter` accepts.
+- **Every screen opens with the cursor on the CURRENT value, not the bottom item** (the first plan assumed "start on the bottom, tap up";
+  the pilot record said otherwise). **`ds:C7CC` is the cursor and equals the level index counted from the top**:
+  theater 0 Libya, 1 Persian Gulf, 2 North Cape, 3 Central Europe; era 0 Cold War, 1 Limited, 2 Conventional; type 0 Air-to-Air,
+  1 Strike, 2 A-A Training, 3 Strike Training; opponents 0 Green, 1 Regular, 2 Veteran, 3 Elite; landings 0 No Crashes, 1 Easy,
+  2 Realistic. `up` lowers it, no wrap (it stops at 0 and at the last item). These are the numbers stored in the pilot record, so
+  "move by the difference, then check `C7CC` = target" is exact.
+- **The pilot record is written at each screen's `enter`** (+0x38 theater, +0x3A era, +0x3C type, +0x3E opponents, +0x40
+  landings, u16 each), before the mission is generated. In 26 of 26 runs the five words read back equal to the requested levels.
+- **Generation:** `ds:CA6A` goes 1 -> 0 about 3 s after the last (landings) `enter`; the briefing is up 1-2 s later.
+- **Leaving the briefing:** one run needed **four** `enter`s (`C7CC` 0, 0, 6, then 18 with `C7CE` = 1 = arming) to reach the options
+  menu, not three. A fixed count of three stopped short and a wait for `C7CE` = 1 timed out. So press `enter` one at a time and read the
+  screen variables each time. Options menu = `C7CE` 0, `C7CC` 3 and the highlight words at `ds:6E84 + 0x32*i` = (0,0,0,1); the briefing reads
+  (1,0,0,0). Then `up` x3 (`C7CC` 0, highlight (1,0,0,0)) and `enter` = Select New Mission -> roster, `CA6A` = 1. A run takes about 25 s.
+- **Danger:** `enter` on the options menu with `C7CC` = 3 is *Begin Mission*, and `enter` on Mission Assignment is Accept. The first harness
+  (2026-12-19) assumed `enter` advanced a value and started a mission. Any key sequence here must be gated on `C7CC` / the highlight words.
+- **Where else the settings show up** (blind scan of the 26 snapshots, pure hits; START `ds` = 0x3D2A0): opponents also as a byte at
+  **ds:44E0**, which is the variable the generator tests as `ds:44E0 == 0` (mission-generation.md); era also at **ds:98C4**, next to the
+  documented training flag `ds:98C6`; landings as 3 bytes at ds:63D0. Theater co-varies with ~46,700 bytes (bulk data loaded when the mission
+  is generated, a function of the theater, not a stored setting; not identified further). Single bytes spaced 0x32 apart that are 1 for exactly
+  one level look like the one-hot highlight flags of the wizard screens (same 0x32 stride as the options menu), i.e. display state.
+  **Untested:** that those bulk bytes are map data; whether poking the pilot-record word or a copy changes the mission the generator deals;
+  which copy the generator reads.

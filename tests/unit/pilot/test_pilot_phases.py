@@ -138,12 +138,13 @@ def test_attack_flies(egame, case):
 G_REC, G_T = 7, (30000.0, 30000.0)
 
 
-def gun_world(start_km=10.0, rounds=650, kill_pass=2, repeat=True, alt=1500, low_first=False, sink=1.0):
-    """Run-in at 1500 ft, 250 kt toward a radar site. Pitch follows the taps (6 deg/s held, nose-up held in the pull);
+def gun_world(start_km=10.0, rounds=650, kill_pass=2, repeat=True, alt=450, low_first=False, sink=1.0):
+    """Run-in at 450 ft, 300 kt toward a ground target (2026-11-12 pass: sensitivity 1 -> 2 for the dive and back, the loops' Ins is
+    instant here). Pitch follows the taps (6 deg/s held, nose-up held in the pull);
     the dive sinks at the pitch; bullets every tick while the trigger is held (repeat=False: only on a fresh press);
     the site dies at the end of pass kill_pass; low_first: no climb until the first extension (not set up at the push)."""
-    w = world(x=G_T[0], y=G_T[1] + start_km * 64, alt=1100 if low_first else alt, spd=250, hdg=0.0, pitch=0.0, flags=0x01,
-              throttle=70, gun=(rounds, 4, 20))
+    w = world(x=G_T[0], y=G_T[1] + start_km * 64, alt=200 if low_first else alt, spd=300, hdg=0.0, pitch=0.0, flags=0x01,
+              throttle=70, gun=(rounds, 4, 20), sens=1)
     w["targets"] = {G_REC: (int(G_T[0]), int(G_T[1]), False)}
     st = dict(held=False, passes=0, prev="")
     def after(w, keys, t, ov):
@@ -162,11 +163,12 @@ def gun_world(start_km=10.0, rounds=650, kill_pass=2, repeat=True, alt=1500, low
         if ref[0].state == "check" and st["passes"] >= kill_pass:
             w["targets"][G_REC] = (int(G_T[0]), int(G_T[1]), True)
         st["prev"] = ref[0].state
+        w["sens"] = ov.get("sens", 1)                                  # the loops press Ins toward Command.sens (default 1)
         steer(w, ov, rate=2.0)
         if ref[0].state not in ("dive", "pull"):
             f["pitch"] += max(-1.0, min(1.0, -f["pitch"]))
             if ref[0].state != "runin": st["climb"] = True
-            tgt = ov.get("alt", 1500)
+            tgt = ov.get("alt", 450)
             if st.get("climb") or not low_first: s["alt"] += int(max(-20, min(20, tgt - s["alt"])))
         else:
             s["alt"] = max(0, int(s["alt"] + sink * 250 * 0.5144 * 3.281 * 2.5 * DT * math.sin(math.radians(f["pitch"]))))
@@ -185,8 +187,8 @@ def test_gun_attack_flies(egame, case):
     rep = run_new(new, ticks(w, 6000), after=after)
     assert new.done, (rep.states, new.log)
     seen = set(rep.states)
-    need = {"kill_on_pass2": {"runin", "dive", "pull", "check", "extend", "turn"}, "three_passes": {"dive", "pull", "check", "turn"},
-            "no_repeat": {"dive", "pull", "check"}, "not_set_up": {"runin", "extend", "turn", "dive", "check"}, "gun_empty": {"runin"}}[case]
+    need = {"kill_on_pass2": {"runin", "arm", "dive", "pull", "check", "extend", "turn"}, "three_passes": {"arm", "dive", "pull", "check", "turn"},
+            "no_repeat": {"arm", "dive", "pull", "check"}, "not_set_up": {"runin", "extend", "turn", "arm", "dive", "check"}, "gun_empty": {"runin"}}[case]
     assert need <= seen, (rep.states, new.log)
     kinds = {k if k[0] in ("down", "up") else (k[0], k[1]) for k in rep.keys}
     if case in ("kill_on_pass2", "three_passes", "no_repeat", "not_set_up"):
@@ -278,6 +280,36 @@ def test_go_around_climb_out_flies_by_pitch_wings_level_with_the_sink_guard():
 
 
 # ------------------------------------------------------------------------------------------------------------ carrier
+def test_carrier_takeoff_power_then_flaps_then_brakes():
+    """Deck at 128 ft, brakes on: Shift+= first, flaps, and only then the brake (2026-11-03; not flown)."""
+    from f19.core.types import Action, Toggle
+    w = world(alt=128, spd=0, hdg=185.6, flags=0x08, throttle=0)
+    new, order = Takeoff(190.0, 450, carrier=True), []
+    def after(w, keys, t, ov):
+        for k in keys:
+            if k[0] == "scan": order.append("power")
+            if k[0] == "tap" and k[1] == "9": order.append("flaps")
+            if k[0] == "tap" and k[1] == "0": order.append("brakes")
+        apply_keys(w, keys)
+        s, f = w["s"], w["f"]
+        if f["throttle"] >= 100 and not f["flags"] & 0x08: s["spd"] = min(320, s["spd"] + 12)
+        if s["spd"] >= 110: s["alt"] = max(128, int(s["alt"] + f["pitch"] * 2.2)); f["pitch"] -= 0.35
+        move(w, DT)
+    rep = run_new(new, ticks(w, 600), after=after)
+    assert order[:3] == ["power", "flaps", "brakes"], order
+    assert {"setup", "roll", "rotate", "climb"} <= set(rep.states)
+
+
+def test_carrier_takeoff_heights_are_above_the_deck():
+    from pilot_worlds import gamestate
+    from f19.core.types import FlightContext
+    from f19.core.clock import ManualClock
+    w = world(alt=128 + 100, spd=150, hdg=185.6, flags=0x02, throttle=100)       # 100 ft above the deck: gear up now
+    tk = Takeoff(190.0, 450, carrier=True); tk.state = "climb"
+    cmd = tk.step(gamestate(w), FlightContext(ManualClock(0.0)))
+    assert any(getattr(a, "action", a).name == "GEAR_TOGGLE" for a in cmd.actions)
+
+
 def test_go_around_keeps_the_gear_down_while_low_and_sinking():
     # 2026-11-03 (nav 1793725971): the carrier go-around retracted the gear at 28 ft, still sinking, and touched the deck gear-up (crash code 5)
     from pilot_worlds import gamestate
@@ -295,6 +327,32 @@ def test_go_around_keeps_the_gear_down_while_low_and_sinking():
     assert Action.GEAR_TOGGLE not in gear_actions([60, 55, 50, 45, 40])           # sinking
     assert Action.GEAR_TOGGLE not in gear_actions([40, 50, 60, 70, 80])           # climbing but low
     assert Action.GEAR_TOGGLE in gear_actions([120, 130, 140, 150, 160])          # climbing and high
+
+
+def test_gun_attack_logs_each_new_ground_impact_against_the_ccip():
+    """Calibration log (2026-11-03): one line per NEW ground impact (alt < 0), its miss to the target, IN inside the kill radius, and the CCIP then."""
+    from types import SimpleNamespace as NS
+    g = GunAttack(G_REC, (1000.0, 2000.0))
+    st = lambda imp: NS(gun_impact=imp)
+    g.preds = [(0.0, (1010.0, 2000.0, 90.0), 10.0), (1.0, (1004.0, 2000.0, 90.0), 4.0)]
+    g._log_impact(st((1003, 2000, -12, 0)), 1.2, 1.0, 5, (1004.0, 2000.0, 90.0), 4.0, 6)
+    assert len(g.log) == 1 and "gun impact (1003,2000) 3.0 u from the target (kill radius 6) - IN" in g.log[0] and "CCIP then" in g.log[0], g.log
+    g._log_impact(st((1003, 2000, -12, 0)), 1.4, 1.0, 5, None, None, 6)              # the same impact again: nothing new
+    g._log_impact(st((1050, 2000, 300, 0)), 1.6, 1.0, 5, None, None, 6)              # not a ground impact (alt >= 0): ignored
+    g._log_impact(st(None), 1.8, 1.0, 5, None, None, 6)                              # not read: ignored
+    assert len(g.log) == 1
+    g._log_impact(st((1040, 2000, -3, 0)), 2.0, 1.0, 5, None, None, 6)
+    assert len(g.log) == 2 and "40.0 u from the target" in g.log[1] and "IN" not in g.log[1]
+    g._log_impact(st((1001, 2000, 0, 4)), 2.2, 1.0, 5, None, None, 6)               # the kill: alt 0, cooldown set
+    assert len(g.log) == 3 and "KILL (cooldown 4)" in g.log[2] and "IN" in g.log[2]
+
+
+def test_fly_leg_reports_the_leg_speed_but_not_on_runway_legs():
+    from f19.pilot.phases import FlyLeg
+    f = FlyLeg()       # speed_kt on a point is the setting from it on: the leg ending at point i flies point i-1's
+    f.wps = [((0, 0), "A", {"speed_kt": 310}), ((1, 1), "B", {"speed_kt": 190, "kind": "cruise"}), ((2, 2), "C", {"kind": "approach"}),
+             ((3, 3), "D", {"kind": "cruise"})]
+    assert f.leg_speed(1) == 310 and f.leg_speed(2) is None and f.leg_speed(3) is None
 
 
 def test_go_around_flies_a_circuit_then_a_new_approach():

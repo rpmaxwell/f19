@@ -69,6 +69,15 @@ class FlyLeg:
     def attrs(self, leg):
         return self.wps[leg][2] if self.wps and leg < len(self.wps) else {}
 
+    # kinds flown at the takeoff / landing logic's own speeds
+    OWN_SPEED = ("takeoff", "climb", "approach", "final", "landing")
+
+    def leg_speed(self, leg):
+        """The planned speed (kt) of the leg ending at point `leg`: route.json speed_kt is the setting from a point ON, so the
+        previous point's (per-leg since 2026-11-03). None: no route speed, or a takeoff / approach / landing leg."""
+        if leg < 1 or self.attrs(leg).get("kind") in self.OWN_SPEED: return None
+        return self.attrs(leg - 1).get("speed_kt")
+
     def in_loiter(self, leg):
         W = self.wps
         return next((W[i][1] for i in range(leg - 1, -1, -1) if W[i][1]), "").startswith("LOITER")
@@ -162,6 +171,14 @@ class FlyLeg:
         """(base, approach fix) for Landing: the last point and the "Approach fix" point."""
         ia = next(i for i in range(len(self.wps)) if self.wps[i][1] == "Approach fix")
         return self.wps[-1][0], self.wps[ia][0]
+
+    def takeoff_carrier(self):
+        """The route's first point is a carrier deck (planner attr carrier)."""
+        return bool(self.wps and self.wps[0][2].get("carrier"))
+
+    def landing_carrier(self):
+        """The route's last point (the landing) is a carrier."""
+        return bool(self.wps and self.wps[-1][2].get("carrier"))
 
     def attacks(self, mission):
         """nav.build_attacks: {role: dict(mode, T, record, launch_km, photo_km)} from the route's attack points and the

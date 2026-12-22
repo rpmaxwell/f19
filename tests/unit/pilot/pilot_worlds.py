@@ -83,7 +83,7 @@ class FakeControls:
         if cmd.pitch_deg is not None:
             err = cmd.pitch_deg - pitch
             if abs(err) > cmd.pitch_tol:
-                self._tap(NOSE_UP if err > 0 else NOSE_DOWN, max(0.08, min(0.5, abs(err) / 6.0 / ts)))
+                self._tap(NOSE_UP if err > 0 else NOSE_DOWN, max(0.08, min(0.5, abs(err) / (cmd.pitch_rate or 6.0) / ts)))
         for k, key in (("up", NOSE_UP), ("down", NOSE_DOWN)):
             if cmd.pitch_hold == k and key not in self.held: self._down(key)
             elif cmd.pitch_hold != k and key in self.held: self._up(key)
@@ -106,6 +106,7 @@ def new_ov(cmd, strip=NEW_ONLY):
 # ------------------------------------------------------------------------------------------------------ worlds
 def gamestate(w, **kw):
     """GameState of a synthetic world (the same dicts the old readers return)."""
+    if "sens" in w: kw.setdefault("sensitivity", w["sens"])
     return GameState.from_dicts(w["s"], w["f"], trackcam=w.get("trackcam"), time_mult=w.get("ts", 1.0),
                                 events=w.get("events"), projectiles=w.get("projectiles"), targets=w.get("targets"),
                                 gun=w.get("gun"), **kw)

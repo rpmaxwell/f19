@@ -5,6 +5,7 @@ scripts/missile_replay.py).
   python -m f19.cli.memlog_checks missiles [runs] [-v]         R1 gate: replay every missile snapshot-to-snapshot, then the outcomes
   python -m f19.cli.memlog_checks replay <run>... [-q]         offline MissileWatch (observe) on a memlog flight, nav's wanted heading as the plan
   python -m f19.cli.memlog_checks closed-loop <run>... [-all]  every launch flown with the game rules against MissileWatch acting
+  python -m f19.cli.memlog_checks gun-pass <run>... [--km=15] [--before=40] [--after=15]   plane, site alerts and model margin around each gun burst
 
 Units: waypoint units (64 per km), game distance max + min/2, alt ft, angles 65536 = 360 deg (heading 0 north, clockwise, Y grows south),
 fs = frames per 2-s tick (ds:4EFC). One frame = 2 / fs game s.
@@ -298,6 +299,9 @@ def main(argv):
             if x.startswith("--latency="): kw["latency_real"] = float(x.split("=")[1])
             if x.startswith("--cycle="): kw["cycle_real"] = float(x.split("=")[1])
         closed_loop_main(args, **kw)
+    elif cmd == "gun-pass":
+        from f19.cli import gun_pass
+        gun_pass.main(args, [a for a in rest if a.startswith("--")])
     else:
         print(__doc__)
 

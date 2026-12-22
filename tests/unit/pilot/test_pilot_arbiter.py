@@ -39,8 +39,8 @@ GOLD = {
     '1792546698-None': '769eff7f693225d3',
     '1792715432-None': '742220200954daf5',
     '1792609731-150': '80702eaa0de43f71',
-    'synthetic-auto': '75a270d9d9bc81ab',   # 2026-11-08: the speed-first Landing (AoA pitch, computed release; docs/design/landing_redesign.md). Before: 2026-11-07: the go-around tick drops the final's alt_cap / vs_target -18 / pitch_ctl, and carries throttle_max (full power)
-    'synthetic-strafe': '4372e5e4f7a62fb9',
+    'synthetic-auto': '7b202aceee2ca34c',   # 2026-11-08: the speed-first Landing (AoA pitch, computed release; docs/design/landing_redesign.md). Before: 2026-11-07: the go-around tick drops the final's alt_cap / vs_target -18 / pitch_ctl, and carries throttle_max (full power)
+    'synthetic-strafe': 'bed582a3e9a99687',
     'synthetic-handover': '0ccc17f84ed0097e',
 }
 
@@ -264,3 +264,18 @@ def test_arbiter_synthetic_handover(tmp_path, egame):
     _check("synthetic-handover", rec.digest)
 
 
+def test_gun_fallback_after_the_mavericks_are_spent():
+    """2026-11-07 rule: a Maverick target left alive with no Maverick loaded goes on the strafe queue (GunAttack)."""
+    import types
+    from f19.pilot.arbiter import Arbiter
+    arb = Arbiter.__new__(Arbiter); arb.strafe_q = []; arb.reads = WReads()
+    arb.reads.w = dict(targets={1: (25000, 19000, False), 2: (25920, 19192, True)})
+    at = lambda rec, mode="maverick": types.SimpleNamespace(mode=mode, record=rec)
+    st = lambda *lo: types.SimpleNamespace(systems=types.SimpleNamespace(loadout=lo))
+    assert not arb.gun_fallback(at(1), st((5, 1), (17, 1)))           # a Maverick left: the attack may re-run, no gun
+    assert not arb.gun_fallback(at(2), st((5, 0)))                    # already destroyed
+    assert not arb.gun_fallback(at(1, "photo"), st((16, 0)))          # photo runs never strafe
+    assert arb.gun_fallback(at(1), st((5, 0), (17, 1))) and arb.strafe_q == [1]
+    assert not arb.gun_fallback(at(1), st((5, 0))) and arb.strafe_q == [1]   # queued once
+    arb.GUN_FALLBACK = False; arb.strafe_q = []
+    assert not arb.gun_fallback(at(1), st((5, 0)))

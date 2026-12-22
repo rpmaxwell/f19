@@ -135,9 +135,21 @@ def test_landing_reached_by_phase_or_arrival_circle(gold):
     lx, ly = d2.plan.get(K.LANDING).pos
     d2.on_tick(state_xy(lx + 640, ly, alt=200), Dec("fly_leg")); assert d2.plan.status(K.LANDING) is S.PENDING     # 10 km out
     d3, _ = make(gold)
+    d3.on_tick(state_xy(lx + 6400, ly, alt=250, fuel=3000), Dec("fly_leg"))                                          # flew out first
     d3.on_tick(state_xy(lx + 64, ly, alt=250, fuel=3000), Dec("fly_leg")); assert d3.plan.status(K.LANDING) is S.REACHED
     d4, _ = make(gold)
+    d4.on_tick(state_xy(lx + 6400, ly, alt=250, fuel=3000), Dec("fly_leg"))
     d4.on_tick(state_xy(lx + 64, ly, alt=2500, fuel=3000), Dec("fly_leg")); assert d4.plan.status(K.LANDING) is S.PENDING   # overhead, high
+
+
+def test_landing_not_reached_on_the_runway_before_takeoff(gold):
+    """Takeoff and landing share an airfield: standing on it before takeoff is not an arrival (2026-11-03 flight)."""
+    d, _ = make(gold)
+    lx, ly = d.plan.get(K.LANDING).pos
+    d.on_tick(state_xy(lx + 64, ly, alt=0, fuel=3000), Dec("takeoff"))
+    assert d.plan.status(K.LANDING) is S.PENDING and d.plan.status(K.TAKEOFF) is S.PENDING
+    d.on_tick(state_xy(lx + 64, ly, alt=127, fuel=3000), Dec("fly_leg"))                    # just lifted off, still over the field
+    assert d.plan.status(K.TAKEOFF) is S.REACHED and d.plan.status(K.LANDING) is S.PENDING
 
 
 def test_reaching_a_waypoint_replans_only_when_the_plan_is_not_the_reference(gold):

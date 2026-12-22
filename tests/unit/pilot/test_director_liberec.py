@@ -8,6 +8,7 @@ from f19.core.types import Attitude, GameState, Mission, Position, Route, System
 from f19.pilot.director import FlightDirector, InlineExecutor
 from f19.planner import api
 from conftest import FIXTURES, need
+from planner_golden import legacy_spec
 
 
 @pytest.fixture(scope="module")
@@ -15,7 +16,7 @@ def world(egame):
     import json
     d = need(FIXTURES / "plans" / "ce_liberec_1027_0916", "liberec plan fixture")
     rd, mm = json.loads((d / "route.json").read_text()), json.loads((d / "mission_mem.json").read_text())
-    return Route.from_route_json(d / "route.json"), Mission.from_mission_json(mm), api.context(rd["spec"], mm)
+    return Route.from_route_json(d / "route.json"), Mission.from_mission_json(mm), api.context(legacy_spec(rd["spec"]), mm)
 
 
 def test_full_mission_survives_a_thin_fuel_margin(world):

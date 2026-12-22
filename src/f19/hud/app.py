@@ -3,7 +3,7 @@ frames).
 
   hud = Hud(ctx, layout.load("default"))
   hud.update(frame)          # HudFrame (or a TelemetryFrame): histories, trail, log
-  hud.handle("t")            # keys: widgets' first (map overlays / zoom), then Tab / z / l / ?
+  hud.handle("t")            # keys: widgets' first (map overlays / zoom), then Tab / z / l / e / E / ?
   screen = hud.render(W, H)  # the latest frame, laid out for a W x H terminal
 
 HudSink is the telemetry-sink face of it (register on a TelemetryBus): write() updates and, at most every FRAME_S,
@@ -41,6 +41,7 @@ class Hud:
         self.panes = list(self.layouts.panes)
         self.focus = self.panes[0] if self.panes else None
         self.zoomed, self.layout_index, self.help = False, 0, False
+        self.expanded = set()                     # panes showing their detail (e = the focused pane, E = all)
         self.frame = None
 
     # --- data
@@ -93,10 +94,14 @@ class Hud:
             elif ch == "z": self.zoomed = not self.zoomed
             elif ch == "l": self.layout_index = (self.layout_index + 1) % len(self.layouts.layouts)
             elif ch == "?": self.help = not self.help
+            elif ch == "e" and self.focus: self.expanded ^= {self.focus}
+            elif ch == "E":
+                every = {n for n in self.panes if self.widgets[n].expandable}
+                self.expanded = set() if every <= self.expanded else every
 
     # --- drawing
     def rects(self, W, H):
-        return self.layouts.rects(self.layout_index, W, H, self.focus if self.zoomed else None)
+        return self.layouts.rects(self.layout_index, W, H, self.focus if self.zoomed else None, self.expanded)
 
     def view(self):
         return View(build(self, self.frame), self) if self.frame is not None else None

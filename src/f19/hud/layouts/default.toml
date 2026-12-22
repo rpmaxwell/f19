@@ -1,5 +1,5 @@
 # The HUD as scripts/nav_tui.py lays it out: map + log on the left, the state panes on the right; one column on
-# terminals narrower than 110 cells. `l` toggles the two. Format: src/f19/hud/layout.py.
+# terminals narrower than 110 cells. `l` toggles the two. `e` expands the focused pane (it then shares the free rows), `E` all. Format: src/f19/hud/layout.py.
 name = "default"
 panes = ["map", "nav", "radars", "aircraft", "fuel", "score", "log"]
 
@@ -20,9 +20,9 @@ rows = [
 rows = [
   { widget = "nav", size = 9, min = 5 },
   { widget = "radars", min = 3 },
-  { widget = "aircraft", min = 2 },
-  { widget = "fuel", size = 5, min = 3 },
-  { widget = "score", size = 4, min = 3 },
+  { widget = "aircraft", size = 5, min = 2 },
+  { widget = "fuel", size = 2, min = 2 },
+  { widget = "score", size = 1, min = 1 },
 ]
 
 [[layout]]
@@ -31,8 +31,8 @@ rows = [
   { widget = "map", min = 10, keep = true },
   { widget = "nav", size = 9, min = 5 },
   { widget = "radars", min = 3 },
-  { widget = "aircraft", min = 2 },
-  { widget = "fuel", size = 5, min = 3 },
-  { widget = "score", size = 4, min = 3 },
+  { widget = "aircraft", size = 5, min = 2 },
+  { widget = "fuel", size = 2, min = 2 },
+  { widget = "score", size = 1, min = 1 },
   { widget = "log", size = 5, min = 2 },
 ]
